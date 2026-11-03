@@ -22,6 +22,8 @@ Hierarchy::Hierarchy(){
 
   set_child(*mTreeView);
   set_policy(Gtk::PolicyType::AUTOMATIC, Gtk::PolicyType::AUTOMATIC);
+
+  set_expand(true);
 }
 
 Hierarchy::~Hierarchy(){

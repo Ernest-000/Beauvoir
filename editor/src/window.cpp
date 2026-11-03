@@ -30,6 +30,7 @@ Window::Window(const char* title, const uint16 width, const uint16 height){
     
     set_title(title);
     set_default_size(width, height);
+    fullscreen();
 
     // create css
     mCss = Gtk::CssProvider::create();

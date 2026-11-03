@@ -9,7 +9,7 @@ set -euo pipefail
 #   --skip-nk: skip nuklear header generation
 
 # CMake building system
-BVR_GENERATOR="MinGW Makefiles"
+BVR_GENERATOR="Unix Makefiles"
 BVR_CC="gcc"
 BVR_CXX="g++"
 BVR_USE_CCACHE=false

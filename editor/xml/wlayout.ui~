@@ -54,7 +54,6 @@
                 <property name="visible">True</property>
                 <property name="can-focus">True</property>
                 <property name="position">764</property>
-                <property name="position-set">True</property>
                 <property name="wide-handle">True</property>
                 <child>
                   <object class="GtkPaned" id="viewport-panel">
@@ -133,7 +132,6 @@
                         <property name="shrink">False</property>
                       </packing>
                     </child>
-
                   </object>
                   <packing>
                     <property name="resize">False</property>

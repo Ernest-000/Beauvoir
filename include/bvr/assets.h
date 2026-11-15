@@ -23,6 +23,15 @@ extern "C" {
 
 #define BVR_CREATE_LITERAL_PHANDLE(value) bvr_create_literal_phandle(sizeof(value), value);
 
+/**
+ * @brief create a new pointer handle for an actor field. This will create
+ * a serializable pointer reference.
+ * @param class the class type
+ * @param _actor a pointer to the actor containing the pointer you want to link
+ * @param _field the name of the field you want to link as string
+ * @example BVR_CREATE_FIELD_PHANDLE(bvr_static_mesh_t, mesh, "texture")
+ * @returns a new pointer handle
+ */
 #define BVR_CREATE_FIELD_PHANDLE(class, _actor, _field)     \
     ((bvr_phandle_t) {                                      \
         .origin = BVR_PHANDLE_FIELD,                        \

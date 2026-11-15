@@ -60,7 +60,7 @@ static void bvri_calc_persp(bvr_camera_t* camera){
     projection[1][1] = scale;
     projection[2][2] = -camera->perspective.far * fn;
     projection[3][2] = -camera->perspective.far * camera->perspective.near * fn;
-    projection[2][3] = -1;
+    projection[2][3] = -1.0f;
     
     bvri_set_proj_buffer(camera, projection);
 }

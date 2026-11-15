@@ -8,6 +8,11 @@
 
 namespace Bergson
 {
+    typedef enum eWindowFlags {
+        BGS_WINDOW_FLAG_NONE = 0x0,
+        BGS_WINDOW_FLAG_FULLSCREEN = 0x1
+    } WindowFlags;
+    
     class Window : public Gtk::Window
     {
     private:
@@ -23,6 +28,7 @@ namespace Bergson
         
         Gtk::FlowBox* mMenuList;
         Gtk::GLArea* mViewport;
+        Gtk::Box* mViewportMenu;
         Gtk::ScrolledWindow* mHierarchy;
         Gtk::ScrolledWindow* mInspector;
         
@@ -33,12 +39,13 @@ namespace Bergson
         }
 
         // default constructor (so that the factory could create it)
-        Window() : Window("Bergson", 1000, 800) {}
-        Window(const char* title, const uint16 width, const uint16 height);
+        Window() : Window("Bergson", 1000, 800, BGS_WINDOW_FLAG_NONE) {}
+        Window(const char* title, const uint16 width, const uint16 height, WindowFlags flags);
         ~Window();
 
         inline Gtk::FlowBox* GetMenuList() const { return mMenuList; }
         inline Gtk::GLArea* GetViewport() const { return mViewport; }
+        inline Gtk::Box* GetViewportMenu() const { return mViewportMenu; }
         inline Gtk::ScrolledWindow* GetHierarchy() const { return mHierarchy; }
         inline Gtk::ScrolledWindow* GetInspector() const { return mInspector; }
     };

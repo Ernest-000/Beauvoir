@@ -4,6 +4,7 @@
 #include <bvr/window.h>
 #include <bvr/camera.h>
 #include <bvr/graphics.h>
+#include <bvr/lights.h>
 
 #include <bvr/collections/table.h>
 #include <bvr/collections/string.h>
@@ -45,6 +46,8 @@ typedef struct bvr_page_s {
 
     bvr_camera_t camera;
     bvr_table_t actors;
+
+    bvr_global_illumination_t global_illumination;
 } bvr_page_t;
 
 struct bvr_page_slot_s {

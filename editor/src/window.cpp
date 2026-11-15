@@ -10,6 +10,7 @@
 
 #define BGS_WLAYOUT "wlayout"
 #define BGS_WVIEWPORT "wviewport"
+#define BGS_MVIEWPORT "mviewport"
 #define BGS_ULAYOUT "ulayout"
 #define BGS_CLAYOUT "clayout"
 #define BGS_WHIERARCHY "whierarchy"
@@ -18,7 +19,7 @@
 
 using namespace Bergson;
 
-Window::Window(const char* title, const uint16 width, const uint16 height){
+Window::Window(const char* title, const uint16 width, const uint16 height, WindowFlags flags){
 
     // overwrite current instance
     Window::sInstance = this;
@@ -30,7 +31,10 @@ Window::Window(const char* title, const uint16 width, const uint16 height){
     
     set_title(title);
     set_default_size(width, height);
-    fullscreen();
+
+    if(BVR_HAS_FLAG(flags, BGS_WINDOW_FLAG_FULLSCREEN)){
+        fullscreen();
+    }
 
     // create css
     mCss = Gtk::CssProvider::create();
@@ -79,6 +83,10 @@ Window::Window(const char* title, const uint16 width, const uint16 height){
     Gtk::Box* inspectorContainer = mBuilder->get_widget<Gtk::Box>(BGS_WINSPECTOR);
     BVR_ASSERT(inspectorContainer);
     inspectorContainer->append(*mInspector);
+
+    // reference the menu
+    mViewportMenu = mBuilder->get_widget<Gtk::Box>(BGS_MVIEWPORT);
+    BVR_ASSERT(mViewportMenu);
 }
 
 Window::~Window(){

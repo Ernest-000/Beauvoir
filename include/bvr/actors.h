@@ -79,6 +79,7 @@ extern "C" {
 
 #define BVR_CREATE_ACTOR(actor, type)                   \
     {                                                   \
+        (actor)->self.active = 1;                       \
         (actor)->self.vtable =                          \
             (struct bvr_actor_vtable_s*)&_##type##able; \
     }   

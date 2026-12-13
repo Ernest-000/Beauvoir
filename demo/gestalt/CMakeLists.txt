@@ -28,6 +28,8 @@ set(SOURCES "main.c")
 
 add_executable(gestalt ${SOURCES})
 
+target_compile_options(beauvoir PRIVATE -g)
+target_compile_options(gestalt PRIVATE -g)
 target_link_libraries(gestalt PRIVATE beauvoir)
 target_include_directories(gestalt PRIVATE "${BVR_PATH}/include/")
 

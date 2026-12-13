@@ -39,6 +39,13 @@ void bvr_pipeline_do_draw_cmd(struct bvr_pipeline_state_s* state, struct bvr_dra
     // check for invalid buffer
     BVR_ASSERT(cmd->array_buffer >= 1 && cmd->vertex_buffer >= 1);
 
+    // invalid shader
+    // if(!cmd->shader || !cmd->shader->program){
+    //     if(BVR_INSTANCE()->predefs.is_available){
+    //         cmd->shader = &BVR_INSTANCE()->predefs.c_shaders.c_invalid_shader;
+    //     }
+    // }
+
     // try to apply local uniform
     bvr_shader_set_uniform_raw(
         bvr_find_uniform_tag(cmd->shader, BVR_UNIFORM_LOCAL_TRANSFORM), 
@@ -59,19 +66,6 @@ void bvr_pipeline_do_draw_cmd(struct bvr_pipeline_state_s* state, struct bvr_dra
     if(BVR_HAS_FLAG(state->flags, BVR_WIREFRAME_ENABLE)){
         cmd->draw_mode = GL_LINE_STRIP_ADJACENCY;      
     }
-
-    // uint32 arr, buff, elem, tex;
-    // glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &arr);
-    // glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &buff);
-    // glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &elem);
-    // glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
-    // 
-    // BVR_PRINTF("buffer state: %i %i %i %i", arr, buff, elem, tex);
-    // BVR_PRINTF("vertex group: start %i count %i end %i", 
-    //     cmd->vertex_group.element_offset, 
-    //     cmd->vertex_group.element_count, 
-    //     cmd->vertex_group.element_offset + cmd->vertex_group.element_count
-    // );
 
     // if use element 
     if(cmd->element_buffer){ 
@@ -345,7 +339,7 @@ void bvr_create_predefs(struct bvr_predefs* predefs){
             "	vec2 uvs;\n"
             "} vertex;\n"
             "void main() {\n"
-            "	gl_Position = bvr_transform * vec4(in_position, 1.0);\n"
+            "	gl_Position = bvr_projection * bvr_view * bvr_transform * vec4(in_position, 1.0);\n"
             "	vertex.uvs = in_uvs;\n"
             "}";
         
@@ -354,7 +348,7 @@ void bvr_create_predefs(struct bvr_predefs* predefs){
             "vec2 uvs;\n"
             "} vertex;\n"
             "void main() {\n"
-            	"gl_FragColor = vec4(0.0, 1.0, 1.0, 1.0);\n"
+            	"gl_FragColor = vec4(1.0, 1.0, 1.0, 1.0);\n"
             "}";
 
         shader_array[0] = vertex_shader;
@@ -400,13 +394,13 @@ void bvr_create_predefs(struct bvr_predefs* predefs){
         predefs->is_available &= bvr_shader_register_uniform(
             &predefs->c_shaders.c_framebuffer_shader, 
             BVR_MAT4, 1, BVR_UNIFORM_PROJECTION, "bvr_projection"
-        ) == NULL;
+        ) != NULL;
     }
 
     /* composite shader */
     {
         vertex_shader = BVR_SHADER_VERSION
-            "layout(location=0) in vec2 in_position;\n"
+            "layout(location=0) in vec3 in_position;\n"
             "layout(location=1) in vec2 in_uvs;\n"
             "uniform mat4 bvr_transform;\n"
             "layout(std140) uniform bvr_camera {"
@@ -417,7 +411,7 @@ void bvr_create_predefs(struct bvr_predefs* predefs){
             "	vec2 uvs;\n"
             "} vertex;\n"
             "void main() {\n"
-            "	gl_Position = bvr_projection * bvr_view * bvr_transform * vec4(in_position, 0.0, 1.0);\n"
+            "	gl_Position = bvr_projection * bvr_view * bvr_transform * vec4(in_position, 1.0);\n"
             "	vertex.uvs = in_uvs;\n"
             "}";
         

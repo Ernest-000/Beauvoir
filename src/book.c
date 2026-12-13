@@ -93,6 +93,10 @@ bvr_book_t* bvr_create_book_attributes(bvr_book_t* book, struct bvr_book_attribu
         book->graphics.gui_pass.depth = BVR_DEPTH_TEST_DISABLE;
         book->graphics.gui_pass.flags = BVR_SCISSORS_ENABLE;
 
+        book->graphics.composite_pass.blending = BVR_BLEND_FUNC_ALPHA_ONE_MINUS;
+        book->graphics.composite_pass.depth = BVR_DEPTH_TEST_DISABLE;
+        book->graphics.composite_pass.flags = BVR_SCISSORS_DISABLE;
+
         book->graphics.swap_pass.blending = BVR_BLEND_DISABLE;
         book->graphics.swap_pass.depth = BVR_DEPTH_TEST_DISABLE;
         book->graphics.swap_pass.flags = 0;

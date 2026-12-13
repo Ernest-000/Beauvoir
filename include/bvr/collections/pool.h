@@ -10,7 +10,9 @@ extern "C" {
     for(uint64 _i = 0; _i < (pool).capacity; _i++) \
     if(bvr_pool_is_available(&(pool), ((char*)(pool).data) + _i * (pool).chunk_size) && (((value) = (void*)((char*)(pool).data) + _i * (pool).chunk_size, 1)))
 
-/**
+#define BVR_POOL_FIRST(pool) ((pool)->data)
+
+/*
  * chunk of memory in a pool
  */
 union bvr_pool_block_u {
@@ -68,6 +70,19 @@ int bvr_pool_is_available(bvr_pool_t* pool, void* chunk);
 void bvr_destroy_pool(bvr_pool_t* pool);
 
 union bvr_pool_block_u* bvr_pool_iterate(struct bvr_pool_iterator_s* iterator);
+
+BVR_H_FUNC void* bvr_pool_get_at(bvr_pool_t* pool, int i){
+    void** value = NULL;
+    int counter = 0;
+
+    BVR_POOL_FOR_EACH(*pool, value){
+        if(counter++ == i){
+            return *value;
+        }
+    }
+
+    return NULL;
+}
 
 #ifdef __cplusplus
 }

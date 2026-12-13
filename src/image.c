@@ -2132,6 +2132,7 @@ int bvr_create_composite(bvr_composite_t* composite, bvr_image_t* target){
 
     composite->framebuffer = 0;
     composite->tex = 0;
+    composite->unit = BVR_TEXTURE_UNIT0;
     composite->image = target;
 
     // if there is no target
@@ -2177,6 +2178,11 @@ int bvr_create_composite(bvr_composite_t* composite, bvr_image_t* target){
 void bvr_composite_enable(bvr_composite_t* composite, bvr_transform_t* const transform){
     BVR_ASSERT(composite && composite->framebuffer);
 
+    if(!transform){
+        // invalid transform, no-op
+        return;
+    }
+
     glBindFramebuffer(GL_FRAMEBUFFER, composite->framebuffer);
 
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -2184,64 +2190,61 @@ void bvr_composite_enable(bvr_composite_t* composite, bvr_transform_t* const tra
 
     glViewport(0, 0, composite->image->width, composite->image->height);
 
-    // try to copy previous framebuffer content onto the current framebuffer
-    //if(BVR_INSTANCE()->pipeline.state.framebuffer && transform){
-    //    glBindFramebuffer(GL_READ_FRAMEBUFFER, BVR_INSTANCE()->pipeline.state.framebuffer->buffer);
-    //    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, composite->framebuffer);
-    //
-    //    float hw = composite->image->width * 0.5f;
-    //    float hh = composite->image->height * 0.5f;
-    //
-    //    vec2 src0, src1;
-    //    vec4 world0, world1;
-    //
-    //    world0[0] = -hw;
-    //    world0[1] = -hh;
-    //    world0[2] = 0.0f;
-    //    world0[3] = 0.0f;
-    //
-    //    world1[0] = +hw;
-    //    world1[1] = +hh;
-    //    world1[2] = 0.0f;
-    //    world1[3] = 0.0f;
-    //
-    //    mat4_mul_vec4(world0, transform->matrix, world0);
-    //    mat4_mul_vec4(world1, transform->matrix, world1);
-    //
-    //    bvr_world_to_screen(&BVR_INSTANCE()->page->camera, world0, src0);
-    //    bvr_world_to_screen(&BVR_INSTANCE()->page->camera, world1, src1);
-    //
-    //    glBlitFramebuffer(
-    //        src0[0], src0[1], src1[0], src1[1], 
-    //        0.0f, 0.0f, composite->image->width, composite->image->height,
-    //        GL_COLOR_BUFFER_BIT, GL_NEAREST
-    //    );
-    //
-    //    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-    //    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    //    glBindFramebuffer(GL_FRAMEBUFFER, composite->framebuffer);
-    //}
+    // glBindFramebuffer(GL_READ_FRAMEBUFFER, BVR_INSTANCE()->graphics.state.framebuffer->buffer);
+    // glBindFramebuffer(GL_DRAW_FRAMEBUFFER, composite->framebuffer);
+    
+    // float hw = composite->image->width * 0.5f;
+    // float hh = composite->image->height * 0.5f;
+    
+    // vec2 src0, src1;
+    // vec4 world0, world1;
+    
+    // world0[0] = -hw;
+    // world0[1] = -hh;
+    // world0[2] = 0.0f;
+    // world0[3] = 1.0f;
+    
+    // world1[0] = +hw;
+    // world1[1] = +hh;
+    // world1[2] = 0.0f;
+    // world1[3] = 1.0f;
+    
+    // mat4_mul_vec4(world0, transform->world, world0);
+    // mat4_mul_vec4(world1, transform->world, world1);
+    
+    // bvr_world_to_screen(BVR_CAMERA(), world0, src0);
+    // bvr_world_to_screen(BVR_CAMERA(), world1, src1);
+    
+    // glBlitFramebuffer(
+    //      src0[0], src0[1], src1[0], src1[1], 
+    //      0.0f, 0.0f, composite->image->width, composite->image->height,
+    //      GL_COLOR_BUFFER_BIT, GL_NEAREST
+    // );
+
+    // glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    // glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    // glBindFramebuffer(GL_FRAMEBUFFER, composite->framebuffer);
 }
 
 void bvr_composite_prepare(bvr_composite_t* composite){
     BVR_ASSERT(composite);
     
     glBindTexture(GL_TEXTURE_2D, composite->tex);
-    glActiveTexture(GL_TEXTURE0);
+    glActiveTexture( GL_TEXTURE0 + composite->unit);
+    
+    bvr_pipeline_state_enable(&BVR_INSTANCE()->graphics.composite_pass);
 }
 
 void bvr_composite_disable(bvr_composite_t* composite){
     // if there is a working framebuffer
-    //if(BVR_INSTANCE()->pipeline.state.framebuffer){
-    //    glBindFramebuffer(GL_FRAMEBUFFER, BVR_INSTANCE()->pipeline.state.framebuffer->buffer);
-    //    glViewport(0, 0, 
-    //        BVR_INSTANCE()->pipeline.state.framebuffer->width, 
-    //        BVR_INSTANCE()->pipeline.state.framebuffer->height
-    //    );
-    //}
-    // use default framebuffer and window's screen size
-    //else {
-    {
+    if(BVR_INSTANCE()->graphics.state.framebuffer){
+        glBindFramebuffer(GL_FRAMEBUFFER, BVR_INSTANCE()->graphics.state.framebuffer->buffer);
+        glViewport(0, 0, 
+            BVR_INSTANCE()->graphics.state.framebuffer->width, 
+            BVR_INSTANCE()->graphics.state.framebuffer->height
+        );
+    }
+    else {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, 
             BVR_INSTANCE()->window.framebuffer.width, 

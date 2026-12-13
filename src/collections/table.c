@@ -20,6 +20,15 @@
 static void bvri_table_grow(bvr_table_t* table);
 static void* bvri_table_set(bvr_table_t* table, const char* key, const uint32 hash, void* data, uint32 reserved);
 
+static void bvri_dgb_print_all(bvr_table_t* table){
+    printf("cap=%u count=%u elemsize=%u chunck_size=%u sizeof(chunk)=%zu entries=%p\n",
+       table->capacity, table->count, table->elemsize,
+       table->chunck_size, sizeof(struct bvr_table_chunk_s), (void*)table->entries);
+for(uint32 i = 0; i < table->capacity; i++)
+    printf("[%u] addr=%p key=%u\n", i, (void*)BVRI_TABLE_GET_CHUNK_AT(table, i),
+           BVRI_TABLE_GET_CHUNK_AT(table, i)->key);
+}
+
 int bvr_create_table(bvr_table_t* table, const uint32 elemsize, const uint32 capacity){
     BVR_ASSERT(table);
 
@@ -30,6 +39,7 @@ int bvr_create_table(bvr_table_t* table, const uint32 elemsize, const uint32 cap
 
     table->entries = calloc(table->capacity, table->chunck_size);
     BVR_ASSERT(table->entries);
+    BVR_ASSERT(table->elemsize);
 
     return BVR_TRUE;
 }
@@ -39,6 +49,10 @@ void* bvr_table_get(bvr_table_t* table, const char* key){
     BVR_ASSERT(key);
 
     uint32 hash = bvr_hash(key);
+    if(hash == 0) {
+        hash = 1;
+    }
+    
     uint32 index = (hash & (uint32)(table->capacity - 1));
 
     while (BVRI_TABLE_GET_CHUNK_AT(table, index)->key != 0)
@@ -57,8 +71,8 @@ void* bvr_table_get(bvr_table_t* table, const char* key){
 void* bvr_table_set(bvr_table_t* table, const char* key, void* value){
     BVR_ASSERT(table);
     BVR_ASSERT(key);
-
-    if(table->count >= table->capacity / BVR_GROWTH_FACTOR){
+    
+    if(table->count + 1 >= table->capacity / BVR_GROWTH_FACTOR){
         // expend
         bvri_table_grow(table);
     }
@@ -69,8 +83,8 @@ void* bvr_table_set(bvr_table_t* table, const char* key, void* value){
 void* bvr_table_add(bvr_table_t* table, const char* key, uint32 flag){
     BVR_ASSERT(table);
     BVR_ASSERT(key);
-
-    if(table->count >= table->capacity / BVR_GROWTH_FACTOR){
+    
+    if(table->count + 1 >= table->capacity / BVR_GROWTH_FACTOR){
         // expend
         bvri_table_grow(table);
     }
@@ -143,13 +157,29 @@ static void bvri_table_grow(bvr_table_t* table){
 
 static void* bvri_table_set(bvr_table_t* table, const char* key, const uint32 _hash, void* data, uint32 reserved){
     // no assert, values shall be previously checked
-
+    
     uint32 hash = key != NULL ? bvr_hash(key) : _hash;
+
+    // avoid invalid hash
+    if(hash == 0){
+        hash = 1;
+    }
+    
+    printf("set key='%s' hash=%u cap=%u count=%u\n",
+       key ? key : "(rehash)", hash, table->capacity, table->count);
+   
     uint32 index = (hash & (uint32)(table->capacity - 1));
+    uint32 probes = 0;
 
     // try to find an available chunk
     while (BVRI_TABLE_GET_CHUNK_AT(table, index)->key != 0)
     {
+        // BVR_ASSERT(probes++ < table->capacity);
+        if(probes++ < table->capacity){
+            bvri_dgb_print_all(table);
+            BVR_BREAK();
+        }
+        
         if(BVRI_TABLE_GET_CHUNK_AT(table, index)->key == hash){
 
             if(data){

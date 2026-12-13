@@ -42,7 +42,7 @@ extern "C" {
     })
 
 #define BVR_CREATE_RAW_PHANDLE(_ref) \
-    ((bvr_phandle_t){.origin = BVR_PHANDLE_RAW, .pointer.raw.pointer = _ref, .pointer.raw.size = sizeof(_ref)})
+    ((bvr_phandle_t){.origin = BVR_PHANDLE_RAW, .pointer.raw.pointer = _ref, .pointer.raw.size = sizeof(*_ref)})
 
 #define BVR_CREATE_NULL_PHANDLE() \
     ((bvr_phandle_t){.origin = BVR_PHANDLE_NONE, .pointer.raw.pointer = NULL, .pointer.raw.size = 0})

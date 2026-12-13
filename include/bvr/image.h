@@ -222,7 +222,9 @@ typedef struct bvr_texture_s {
 
 typedef struct bvr_composite_s {
     bvr_image_t* image;
-    uint32 framebuffer, tex;
+    uint32 tex;
+    uint32 framebuffer;
+    uint32 unit;
 } bvr_composite_t;
 
 int bvr_create_imagef(bvr_image_t* image, FILE* file);

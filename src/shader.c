@@ -464,6 +464,7 @@ bvr_shader_uniform_t* bvr_shader_register_texture(bvr_shader_t* shader, int type
 
     // TODO: find another test?
     BVR_ASSERT(BVR_IS_AVAIL_TYPE(type));
+    BVR_ASSERT(BVR_IS_AVAIL_TEXTURE(type));
 
     // create a new uniform
     bvr_shader_uniform_t* uniform = bvr_shader_register_uniform(shader, type, BVR_UNIFORM_TEXTURE, 1, name);
@@ -474,6 +475,7 @@ bvr_shader_uniform_t* bvr_shader_register_texture(bvr_shader_t* shader, int type
     else {
         BVR_PRINT("failed to register texture's uniform");
     }
+
     return uniform;
 }
 
@@ -577,7 +579,7 @@ void bvr_shader_use_uniform(bvr_shader_uniform_t* uniform, void* data){
                 bvr_composite_t* composite = (bvr_composite_t*)data;
 
                 bvr_composite_prepare(composite);
-                glUniform1i(uniform->location, (int)0);
+                glUniform1i(uniform->location, (int)composite->unit);
             }
 
         default:

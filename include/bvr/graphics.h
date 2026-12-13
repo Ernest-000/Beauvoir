@@ -93,6 +93,11 @@ typedef struct bvr_pipeline_s {
     struct bvr_pipeline_state_s gui_pass;
 
     /**
+     *
+    */
+    struct bvr_pipeline_state_s composite_pass;
+
+    /**
      *    State use to push the rendering framebuffer 
      *    to the window framebuffer.
      */

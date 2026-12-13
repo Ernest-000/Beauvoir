@@ -709,6 +709,10 @@ static void bvri_thread_wait_ns(uint64 ns){
 
 #define BVRI_WM_ATOM_UTF8 10
 
+typedef GLXContext (*glXCreateContextAttribsARB)(Display *dpy, GLXFBConfig config, 
+    GLXContext share_context, Bool direct, const int *attrib_list
+);
+
 /*
 https://github.com/gamedevtech/X11OpenGLWindow
 https://github.com/glfw/glfw/blob/master/src/x11_window.c
@@ -758,9 +762,13 @@ static int bvri_create_window_impl(bvr_window_t* window, const uint16 width, con
     const int ogl_attributes[] = {
 		GLX_CONTEXT_MAJOR_VERSION_ARB, 3,
 		GLX_CONTEXT_MINOR_VERSION_ARB, 2,
-		GLX_CONTEXT_FLAGS_ARB, GLX_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB,
+	    GLX_CONTEXT_FLAGS_ARB,
+	    // GLX_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB,
+	    GLX_CONTEXT_CORE_PROFILE_BIT_ARB,
 		None
 	};
+
+	glXCreateContextAttribsARB glXCreateContextAttribs = (glXCreateContextAttribsARB)glXGetProcAddress("glXCreateContextAttribsARB");
 
     // find the best frame buffer configuration
     {
@@ -842,10 +850,18 @@ static int bvri_create_window_impl(bvr_window_t* window, const uint16 width, con
         &window->handle.x11.atoms[BVRI_WM_ATOM_DELETE], 1
     );
 
-    window->context = glXCreateNewContext(
-        window->handle.x11.xdisplay,
-        fbc, GLX_RGBA_TYPE, 0, true
-    );
+    if(glXCreateContextAttribs){
+        window->context = glXCreateContextAttribs(
+            window->handle.x11.xdisplay,
+            fbc, 0, true, ogl_attributes
+        );
+    }
+    else {
+        window->context = glXCreateNewContext(
+            window->handle.x11.xdisplay,
+            fbc, GLX_RGBA_TYPE, 0, true
+        );
+    }
 
     BVR_ASSERT(window->context);
     BVR_ASSERT(glXMakeCurrent(

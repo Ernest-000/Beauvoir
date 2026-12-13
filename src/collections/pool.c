@@ -94,7 +94,6 @@ union bvr_pool_block_u* bvr_pool_iterate(struct bvr_pool_iterator_s* iterator){
         iterator->current = BVRI_POOL_NEXT(iterator->pool, iterator->current);
         
         if(bvri_get_chunk_usage(iterator->pool, block)){
-            BVR_PRINTF("%x", block);
             return block;
         }
     }

@@ -1,5 +1,5 @@
 # Beauvoir
-> 'Beauvoir' just like Simone de Beauvoir
+> 'Beauvoir' just like the boss from NieR: Automata :)
 
 ## Overview
 Beauvoir engine is a small game engine developed entirely in C99 with OpenGL ES 2.5 as support. Designed with a minimalist approach, I try to make it compatible with as many platforms as possible. Beauvoir specializes in rendering 2.5D games.

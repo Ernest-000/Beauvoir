@@ -1,167 +1,159 @@
-/* include all Beauvoir's headers */
-#define BVR_INCLUDE_GEOMETRY
 #include <bvr/bvr.h>
-#include <bvr/editor/editor.h>
 
-/* game's context */
+#define WINDOW_WIDTH 800
+#define WINDOW_HEIGHT 800
+#define BUFFER_SIZE 1024
+
+/**
+ * book is the core application structure
+ */
 static bvr_book_t book;
-static bvr_editor_t editor;
 
-static void _draw_editor(bvr_canvas_t* gui, bvr_book_t* _);
-static void _actor_callback(struct bvr_actor_s* self);
-static void _dialogue_box_callback(bvr_string_t* string);
+/**
+ * draw all scene actors to the scene
+ */
+static void draw_actors(){
+    void *_actor;
 
-static bvr_layer_actor_t* _load_image(const char* path);
-static bvr_static_actor_t* _load_mesh(const char* path);
-
-static bvr_page_t* page;
-static bool target_image, wait_for_input; 
-static bvr_layer_actor_t* p_image;
-static bvr_static_actor_t* p_mesh;
-
-int main(){
-    /* create initial game's context */
-    bvr_create_book(&book);
-
-    page = bvr_alloc_page_slot("Gestalt");
-    bvr_enable_page(page);
-
-    /* create the window */
-    bvr_create_window(&book.window, 800, 800, "Window", BVR_WINDOW_DEFAULT);
-    
-    /* Allocate buffers */
-    bvr_create_book_memories(&book, BVR_BUFFER_SIZE, 0);
-    
-    /* create the camera */
-    bvr_create_main_camera(&book, BVR_CAMERA_ORTHOGRAPHIC, 0.0f, 1000.0f, 1.0f);
-
-    bvr_create_editor(&editor, &book);
-    bvr_editor_attach_callback(_draw_editor);
-
-    target_image = false;
-    wait_for_input = false;
-    
-    p_image = _load_image("samples/template.psd");
-    p_mesh = _load_mesh("samples/fish.glb");
-    p_mesh->self.transform.position[2] = -200.0f;
-
-    /* main loop */
-    while (1)
+    // iterate through all actors
+    BVR_TABLE_FOR_EACH(&BVR_PAGE()->actors, _actor)
     {
-        /* ask Beauvoir to prepare a new frame */
-        bvr_new_frame(&book);
+        // cast table pointer to an actual actor pointer
+        struct bvr_actor_s *actor = *(struct bvr_actor_s **)_actor;
 
-        /* quit the main loop if Beauvoir is not running */
-        if(!bvr_is_awake(&book)){
+        // if the actor is valid, we draw it
+        if (actor->active)
+        {
+            BVR_ACTOR_DRAW((bvr_static_mesh_t*)actor, BVR_DRAWMODE_TRIANGLES);
+        }
+    }
+}
+
+static void new_image(const char* path){
+    // create a new actor and allocate on the scene's garbage collector
+    bvr_sprite_t* sprite = BVR_ALLOC_ACTOR(BVR_PAGE(), path, bvr_sprite_t);
+    BVR_CREATE_ACTOR(sprite, bvr_sprite_t);
+
+    // create a simple 2d place
+    bvr_create_2d_square_mesh(&sprite->mesh, 100.0f, 100.0f); 
+
+    // create a new texture
+    bvr_create_texture(&sprite->texture, path, BVR_TEXTURE_FILTER_LINEAR, BVR_TEXTURE_WRAP_CLAMP_TO_EDGE);
+    bvr_create_composite(&sprite->composite, &sprite->texture.image);
+
+    // create the shader, the shader contains a vertex shader and a fragment shader stages 
+    bvr_create_shader(&sprite->shader, "composite.glsl",
+        BVR_VERTEX_SHADER | BVR_FRAGMENT_SHADER |
+        BVR_SHADER_EXT_SHARE_LAYERS
+    );
+
+    // link the shader and the texture together
+    // BVR_CREATE_FIELD_PHANDLE will create a serializable link
+    // BVR_CREATE_FIELD_PHANDLE takes the type of the actor, the actor pointer and the name 
+    // of the field as a string
+    bvr_shader_register_texture(&sprite->shader, BVR_TEXTURE_2D_ARRAY, 
+        BVR_CREATE_FIELD_PHANDLE(bvr_sprite_t, sprite, "texture"),
+        "bvr_texture"
+    );
+
+    // create a texture slot for the composite
+    // the composite will blend each layer together
+    // if the picture only contains one layer, the composite will not be used :)
+    bvr_shader_register_texture(&sprite->shader, BVR_TEXTURE_2D_COMPOSITE,
+        BVR_CREATE_FIELD_PHANDLE(bvr_sprite_t, sprite, "composite"), "bvr_composite"
+    );
+
+    // create a slot to hold layer informations in the shader
+    bvr_shader_register_uniform(&sprite->shader, BVR_TEXTURE_2D_LAYER_STRUCT,
+     BVR_UNIFORM_LAYER_INDEX, 1, "bvr_layer"
+    );
+}
+
+static void new_mesh(const char* path){
+    // create a new actor and allocate on the scene's garbage collector
+    bvr_static_mesh_t* mesh = BVR_ALLOC_ACTOR(BVR_PAGE(), path, bvr_static_mesh_t);
+    BVR_CREATE_ACTOR(mesh, bvr_static_mesh_t);
+
+    // create a simple 2d place
+    bvr_create_mesh(&mesh->mesh, path, BVR_MESH_ATTRIB_V3UV2N3);
+
+    // create the shader, the shader contains a vertex shader and a fragment shader stages 
+    bvr_create_shader(&mesh->shader, "lit.glsl", 
+        BVR_VERTEX_SHADER | BVR_FRAGMENT_SHADER | 
+        BVR_SHADER_EXT_GLOBAL_ILLUMINATION | BVR_SHADER_EXT_LIGHT
+    );
+
+    BVR_CREATE_TRANSFORM(
+        mesh->self.transform,
+        0, 0, -10.0f, 0, 90.0f, 0,
+        200.0f
+    );
+}
+
+int main(void){
+    // create a new book descriptor
+    struct bvr_book_attributes_s book_infos = {0};
+    
+    // application name
+    book_infos.name = "COUCOU";
+
+    // window infos
+    book_infos.window_width = WINDOW_WIDTH;
+    book_infos.window_height = WINDOW_HEIGHT;
+    book_infos.window_flags = BVR_WINDOW_DEFAULT;
+    
+    // set the sample rate to the default value (44.1)
+    book_infos.sample_rate = BVR_SAMPLE_RATE;
+    book_infos.channels = BVR_AUDIO_STEREO;
+
+    // stream size are set to default so that
+    // beauvoir will use a generic value
+    book_infos.garbage_stream_size = BUFFER_SIZE * 10000;
+    book_infos.asset_stream_size = BUFFER_SIZE * 1;
+
+    // create the book
+    bvr_create_book_attributes(&book, &book_infos);
+
+    // create a new orthographic camera
+    // camera is needed to display shapes onto the screen
+    bvr_create_ortho_camera(
+        BVR_CAMERA(), WINDOW_WIDTH, WINDOW_HEIGHT,
+        0.01f, 100.0f, 1.0f 
+    );
+
+    // try to import an image
+    new_image("samples/template.psd");
+
+    // try to import a 3d model
+    // new_mesh("samples/fish.glb");
+
+    // try to play an audio clip
+    bvr_audio_t song;
+    bvr_create_audio(&song, "samples/demo.ogg", "song");
+    
+
+    // play the clip on a specific track
+    bvr_audio_play(&song, 1);
+
+    // running loop
+    while (true)
+    {
+        // ask for a new frame
+        bvr_new_frame();
+
+        // check if the game should exit
+        if(BVR_CAN_QUIT()){
             break;
         }
 
-        /* update colliders and physics */
-        bvr_update(&book);
-        
-        bvr_draw_actor(&p_mesh->self, BVR_DRAWMODE_TRIANGLES);
-        bvr_draw_actor(&p_image->self, BVR_DRAWMODE_TRIANGLES);
+        draw_actors();
 
-        bvr_flush(&book);
-
-        bvr_editor_new_frame();
-        bvr_editor_draw_page_hierarchy();
-        bvr_editor_draw_inspector();
-        bvr_editor_render();
-
-        /* push Beauvoir's graphics to the window */
-        bvr_render(&book);
+        // render the queue and swap buffers
+        bvr_render();
     }
     
-    /* free */
+    // free
     bvr_destroy_book(&book);
-    bvr_destroy_editor(&editor);
 
     return 0;
-}
-
-static void _dialogue_box_callback(bvr_string_t* string){
-    if(!string->string){
-        return;
-    }
-
-    if(target_image){
-        // destroy previous actor
-        bvr_destroy_actor(&p_image->self);
-        
-        // create another one :3
-        p_image = _load_image(string->string);
-    }
-    else {
-
-    }
-
-    wait_for_input = false;
-}
-
-// nuklear callback
-static void _draw_editor(struct bvr_canvas_s* gui, bvr_book_t* _){}
-
-// actor callback
-static void _actor_callback(struct bvr_actor_s* self){}
-
-static bvr_layer_actor_t* _load_image(const char* path){
-    BVR_ASSERT(path);
-
-    bvr_layer_actor_t* p_actor = NULL;
-    
-    // link actor to the scene
-    // WARN: actor dynamic components (eg: textures, layers, transform...) that might
-    // change overtime MUST link to the new allocated pointer, not the older object!
-    p_actor = (bvr_layer_actor_t*) bvr_alloc_actor(page, BVR_LAYER_ACTOR);
-    bvr_create_actor(&p_actor->self, "image", BVR_COLLISION_DISABLE, _actor_callback);
-
-    // create shader
-    bvr_create_shader(&p_actor->shader, "texture_unlit.glsl", BVR_VERTEX_SHADER | BVR_FRAGMENT_SHADER | BVR_SHADER_EXT_SHARE_LAYERS);
-    
-    // create texture
-    bvr_create_texture(&p_actor->texture, path, BVR_TEXTURE_FILTER_LINEAR, BVR_TEXTURE_WRAP_CLAMP_TO_EDGE);
-    
-    // create mesh
-    bvr_create_2d_square_mesh(&p_actor->mesh, p_actor->texture.image.width, p_actor->texture.image.height);
-
-    // link texture & shader
-    bvr_shader_register_texture(&p_actor->shader, BVR_TEXTURE_2D_LAYER, &p_actor->texture, "bvr_texture");
-
-    // link composite
-    bvr_shader_register_texture(&p_actor->shader, BVR_TEXTURE_2D_COMPOSITE, &p_actor->composite, "bvr_composite");
-    
-    // define which uniform defines texture layer index
-    bvr_shader_register_uniform(&p_actor->shader, BVR_TEXTURE_2D_LAYER_STRUCT, BVR_UNIFORM_LAYER_INDEX, 1, "bvr_layer");
-
-    // create layer composite
-    // this is used to stack layers and apply blending
-    bvr_create_composite(&p_actor->composite, &p_actor->texture.image);
-
-    return p_actor;
-}
-
-static bvr_static_actor_t* _load_mesh(const char* path){
-    BVR_ASSERT(path);
-
-    bvr_static_actor_t* p_actor = NULL;
-
-    // link actor to the scene
-    // WARN: actor dynamic components (eg: textures, layers, transform...) that might
-    // change overtime MUST link to the new allocated pointer, not the older object!
-    p_actor = (bvr_static_actor_t*) bvr_alloc_actor(page, BVR_STATIC_ACTOR);
-    bvr_create_actor(&p_actor->self, "mesh", BVR_COLLISION_DISABLE, _actor_callback);
-
-    // create shader
-    bvr_create_shader(&p_actor->shader, "lit.glsl", 
-        BVR_VERTEX_SHADER | BVR_FRAGMENT_SHADER | BVR_SHADER_EXT_GLOBAL_ILLUMINATION
-    );
-    
-    // link local transform
-    bvr_shader_register_uniform(&p_actor->shader, BVR_MAT4, BVR_UNIFORM_LOCAL_TRANSFORM, 1, "bvr_local");
-
-    // import mesh
-    bvr_create_mesh(&p_actor->mesh, path, BVR_MESH_ATTRIB_V3UV2N3);
-
-    return p_actor;
 }

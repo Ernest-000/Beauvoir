@@ -1,14 +1,14 @@
 #include <bvr/mesh.h>
 #include <bvr/math.h>
-#include <bvr/buffer.h>
-#include <bvr/file.h>
+#include <bvr/io.h>
+
 #include <bvr/physics.h>
 
 #include <malloc.h>
 #include <string.h>
 #include <memory.h>
 
-#include <glad/glad.h>
+#include <bvr/gl.h>
 
 #ifndef BVR_NO_OBJ
     #include <ctype.h>
@@ -919,7 +919,7 @@ static int bvri_is_fbx(FILE* file){
             (endian == 0x0 || endian == 0x1);
 }
 
-static void bvri_copyfbxproperty(FILE* file, char** destination, uint64* length, uint32* dtype){
+static void bvri_copyfbxproperty(FILE* file, char** destination, uint32* length, uint32* dtype){
     if(destination == NULL || length == NULL){
         return;
     }
@@ -1182,9 +1182,8 @@ int bvr_create_meshf(bvr_mesh_t* mesh, FILE* file, bvr_mesh_array_attrib_t attri
     mesh->attrib = attrib;
     
     mesh->vertex_groups.data = NULL;
-    mesh->vertex_groups.avail = NULL;
-    mesh->vertex_groups.next_block = NULL;
-    mesh->vertex_groups.count = 0;
+    mesh->vertex_groups.next_free = NULL;
+    mesh->vertex_groups.capacity = 0;
     mesh->vertex_groups.elemsize = sizeof(bvr_vertex_group_t);
 
 #ifndef BVR_NO_GLTF
@@ -1246,17 +1245,21 @@ int bvr_create_meshv(bvr_mesh_t* mesh, bvr_mesh_buffer_t* vertices, bvr_mesh_buf
     group->name.length = 0;
     group->name.string = NULL;
     group->element_offset = 0;
-    group->element_count = elements->count;
+    group->element_count = vertices->count;
     group->texture = 0;
+    group->flags = 0;
     BVR_IDENTITY_MAT4(group->matrix);
-    
+
     // copy vertex values over buffers
     glBindBuffer(GL_ARRAY_BUFFER, mesh->vertex_buffer);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh->element_buffer);
 
     glBufferSubData(GL_ARRAY_BUFFER, 0, vertices->count * bvr_sizeof(vertices->type), vertices->data);
 
-    if(elements->count){
+    // check for valid element data types
+    if(elements->type && elements->count > 0 && elements->data){
+        group->element_count = elements->count;
+        
         glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, elements->count * bvr_sizeof(elements->type), elements->data);
     }
     
@@ -1276,8 +1279,8 @@ static int bvri_create_mesh_buffers(bvr_mesh_t* mesh, uint64 vertices_size, uint
     BVR_ASSERT(vertices_size);
 
     // gather type size
-    const int vertex_t = bvr_sizeof(vertex_type);
-    const int element_t = bvr_sizeof(element_type);
+    int vertex_t = bvr_sizeof(vertex_type);
+    int element_t = 1;
 
     // create vertex array 
     glGenVertexArrays(1, &mesh->array_buffer);
@@ -1285,13 +1288,15 @@ static int bvri_create_mesh_buffers(bvr_mesh_t* mesh, uint64 vertices_size, uint
 
     // create vertex and element buffers
     glGenBuffers(1, &mesh->vertex_buffer);
-    glGenBuffers(1, &mesh->element_buffer);
 
     // allocate the whole buffers
     glBindBuffer(GL_ARRAY_BUFFER, mesh->vertex_buffer);
     glBufferData(GL_ARRAY_BUFFER, vertices_size, NULL, GL_STATIC_DRAW);
 
-    if(element_size){
+    if(element_type){
+        element_t = bvr_sizeof(element_type);
+
+        glGenBuffers(1, &mesh->element_buffer);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh->element_buffer);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, element_size, NULL, GL_STATIC_DRAW);
     }
@@ -1301,7 +1306,6 @@ static int bvri_create_mesh_buffers(bvr_mesh_t* mesh, uint64 vertices_size, uint
     mesh->vertex_count = vertices_size / vertex_t;
     mesh->element_count = element_size / element_t;
     mesh->element_type = element_type;
-
 
     // define each attributes pointers depending on attribute's type
     switch (attrib)
@@ -1386,13 +1390,13 @@ static int bvri_create_mesh_buffers(bvr_mesh_t* mesh, uint64 vertices_size, uint
         return BVR_FALSE;
     }
 
-    for (uint64 i = 0; i < mesh->attrib_count; i++){ 
-        glDisableVertexAttribArray(i); 
-    }
+    // for (uint64 i = 0; i < mesh->attrib_count; i++){ 
+    //     glDisableVertexAttribArray(i); 
+    // }
 
+    glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-    glBindVertexArray(0);
 
     return BVR_TRUE;
 }
@@ -1535,7 +1539,7 @@ void bvr_destroy_mesh(bvr_mesh_t* mesh){
     BVR_ASSERT(mesh);
 
     bvr_vertex_group_t* group;
-    BVR_POOL_FOR_EACH(group, mesh->vertex_groups){
+    BVR_POOL_FOR_EACH(mesh->vertex_groups, group){
         //TODO: find why this fucking vertex group mess up string's pointer
         bvr_destroy_string(&group->name);
     }

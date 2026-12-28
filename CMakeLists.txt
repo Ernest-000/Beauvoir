@@ -1,64 +1,76 @@
 cmake_minimum_required(VERSION 3.16)
 project(beauvoir LANGUAGES C)
 
-##
-# Options
-##
-option(BVR_TARGET_SHARED "Build shared library" OFF)
+# beauvoir options
+option(BVR_DEBUG "Enable debugging" ON)
+option(BVR_USE_GTK "Use GTK4 as a backend" OFF)
+option(BVR_TARGET_SHARED "Build shared library" ON)
 option(BVR_TARGET_STATIC "Build static library" OFF)
 
-##
-# Paths
-##
+message(STATUS "BVR_DEBUG = ${BVR_DEBUG}")
+message(STATUS "BVR_USE_GTK = ${BVR_USE_GTK}")
+message(STATUS "BVR_TARGET_SHARED = ${BVR_TARGET_SHARED}")
+message(STATUS "BVR_TARGET_STATIC = ${BVR_TARGET_STATIC}")
+
+# beauvoir global variables
 set(BVR_ROOT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 set(BVR_SOURCE_DIR ${BVR_ROOT_DIR}/src)
 set(BVR_INCLUDE_DIR ${BVR_ROOT_DIR}/include)
 set(BVR_LIB_DIR ${BVR_ROOT_DIR}/lib)
 set(BVR_BUILD_DIR ${BVR_ROOT_DIR}/build)
 set(BVR_BIN_DIR ${BVR_ROOT_DIR}/bin)
-set(BVR_DEMO_DIR ${BVR_ROOT_DIR}/dev)
+set(BVR_DEMO_DIR ${BVR_ROOT_DIR}/intern)
 
-##
-# Main file (executable only)
-##
-if(NOT BVR_TARGET_SHARED AND NOT BVR_TARGET_STATIC)
-    # set(BVR_MAIN_FILE "${BVR_DEMO_DIR}/memory.c")
-endif()
+set(BVR_TINYCC_DIR ${BVR_ROOT_DIR}/tinycc)
 
-##
-# Third-party libraries
-##
-if(WIN32)
-    if(CMAKE_C_COMPILER_ID MATCHES "Clang|MSVC")
-        set(BVR_THIRD_PARTY_LIBS
-            SDL3.lib zsd.lib libpng16d.lib libjson-c.lib)
-    else()
-        set(BVR_THIRD_PARTY_LIBS
-            libSDL3.dll.a libz.dll.a libpng16.dll.a libjson-c.dll.a)
-    endif()
-elseif(UNIX)
-    set(BVR_THIRD_PARTY_LIBS
-            libSDL3.so libz.so libpng16.so libjson-c.so)
-endif()
+message(STATUS "BVR_SOURCE_DIR = ${BVR_SOURCE_DIR}")
+message(STATUS "BVR_INCLUDE_DIR = ${BVR_INCLUDE_DIR}")
+message(STATUS "BVR_LIB_DIR = ${BVR_LIB_DIR}")
+message(STATUS "BVR_BUILD_DIR = ${BVR_BUILD_DIR}")
+message(STATUS "BVR_BIN_DIR = ${BVR_BIN_DIR}")
+message(STATUS "BVR_TINYCC_DIR = ${BVR_TINYCC_DIR}")
 
 set(BVR_THIRD_PARTY_MODULES "")
-foreach(lib ${BVR_THIRD_PARTY_LIBS})
-    if(EXISTS "${BVR_LIB_DIR}/${lib}")
-        list(APPEND BVR_THIRD_PARTY_MODULES "${BVR_LIB_DIR}/${lib}")
-        message("Found ${lib}")
+
+if(NOT BVR_TARGET_SHARED AND NOT BVR_TARGET_STATIC)
+    set(BVR_MAIN_FILE "${BVR_DEMO_DIR}/main.c")
+endif()
+
+if(WIN32)
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang|MSVC")
+        set(BVR_THIRD_PARTY_NAMES zsd libjson-c)
     else()
-        message(FATAL_ERROR "Missing third-party library: ${lib}")
+        set(BVR_THIRD_PARTY_NAMES zs json-c)
+    endif()
+elseif(UNIX)
+    set(BVR_THIRD_PARTY_NAMES z json-c)
+
+    # include pkg
+    find_package(PkgConfig REQUIRED)
+
+    # find correct pipewire version
+    execute_process(
+        COMMAND bash -c "pkg-config --list-all | grep -o 'libpipewire-[0-9.]*' | sort -V | tail -1"
+        OUTPUT_VARIABLE PIPEWIRE_PKG_NAME
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+
+    # add pipewire
+    pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET ${PIPEWIRE_PKG_NAME})
+    list(APPEND BVR_THIRD_PARTY_MODULES PkgConfig::PIPEWIRE)
+endif()
+
+# loop and find each third party libs
+foreach(name ${BVR_THIRD_PARTY_NAMES})
+    find_library(LIB_${name} NAMES ${name} PATHS ${BVR_LIB_DIR} NO_DEFAULT_PATH REQUIRED)
+    if(LIB_${name})
+        list(APPEND BVR_THIRD_PARTY_MODULES ${LIB_${name}})
+        message(STATUS "Found ${name}: ${LIB_${name}}")
+    else()
+        message(FATAL_ERROR "Missing third-party library: ${name}")
     endif()
 endforeach()
 
-##
-# Packages
-##
-find_package(OpenGL REQUIRED)
-
-##
-# Target creation
-##
 if(BVR_TARGET_SHARED)
     add_library(beauvoir SHARED)
 elseif(BVR_TARGET_STATIC)
@@ -67,38 +79,41 @@ else()
     add_executable(beauvoir ${BVR_MAIN_FILE})
 endif()
 
-##
-# Sources
-##
+find_package(OpenGL REQUIRED)
+find_package (Threads REQUIRED)
+
+if(EXISTS ${BVR_TINYCC_DIR})
+    add_subdirectory(${BVR_TINYCC_DIR})    
+endif()
+
 file(GLOB_RECURSE BVR_ENGINE_SOURCES "${BVR_SOURCE_DIR}/*.c")
-file(GLOB_RECURSE BVR_EDITOR_SOURCES "${BVR_SOURCE_DIR}/editor/*.c")
+file(GLOB_RECURSE BVR_ENGINE_DEF_SOURCES "${BVR_SOURCE_DIR}/*.def")
 
-target_sources(beauvoir PRIVATE
-    ${BVR_ENGINE_SOURCES}
-    ${BVR_EDITOR_SOURCES}
-)
+target_sources(beauvoir PRIVATE ${BVR_ENGINE_SOURCES} ${BVR_ENGINE_DEF_SOURCES})
+if(BVR_DEBUG)
+    target_compile_definitions(beauvoir PRIVATE BVR_DEBUG=${BVR_DEBUG})
+endif()
 
-##
-# Includes (BUILD/INSTALL interface)
-##
+if(BVR_USE_GTK)
+    target_compile_definitions(beauvoir PRIVATE BVR_USE_GTK)
+endif()
+
 target_include_directories(beauvoir
     PUBLIC
         $<BUILD_INTERFACE:${BVR_INCLUDE_DIR}>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
         $<BUILD_INTERFACE:${BVR_SOURCE_DIR}>
         $<INSTALL_INTERFACE:include>
 )
 
-##
-# Link libraries
-##
 target_link_libraries(beauvoir PUBLIC
     OpenGL::GL
+    Threads::Threads
     ${BVR_THIRD_PARTY_MODULES}
 )
 
-##
-# Compiler flags (multi-config)
-##
+target_link_options(beauvoir PRIVATE -lm)
+
 target_compile_definitions(beauvoir PRIVATE
     $<$<CONFIG:Debug>:BVR_DEBUG>
     $<$<CONFIG:Release>:NDEBUG>
@@ -115,31 +130,19 @@ target_compile_options(beauvoir PRIVATE
     >
 )
 
-##
-# C standard
-##
 set_target_properties(beauvoir PROPERTIES
     C_STANDARD 99
     C_STANDARD_REQUIRED ON
-)
-
-##
-# Output directories
-##
-set_target_properties(beauvoir PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${BVR_BIN_DIR}
     ARCHIVE_OUTPUT_DIRECTORY ${BVR_BUILD_DIR}
     LIBRARY_OUTPUT_DIRECTORY ${BVR_BUILD_DIR}
 )
 
-##
-# Installation & export
-##
 install(TARGETS beauvoir
     EXPORT beauvoirTargets
-    RUNTIME DESTINATION ${BVR_BIN_DIR}
-    LIBRARY DESTINATION ${BVR_BUILD_DIR}
-    ARCHIVE DESTINATION ${BVR_BUILD_DIR}
+    RUNTIME DESTINATION bin
+    LIBRARY DESTINATION lib
+    ARCHIVE DESTINATION lib
 )
 
 install(EXPORT beauvoirTargets
@@ -149,5 +152,5 @@ install(EXPORT beauvoirTargets
 )
 
 install(DIRECTORY ${BVR_INCLUDE_DIR}/ DESTINATION include)
-install(DIRECTORY ${BVR_LIB_DIR}/ DESTINATION lib)
-install(DIRECTORY ${BVR_BIN_DIR}/ DESTINATION bin)
+install(DIRECTORY ${BVR_LIB_DIR}/     DESTINATION lib)
+install(DIRECTORY ${BVR_BIN_DIR}/     DESTINATION bin)

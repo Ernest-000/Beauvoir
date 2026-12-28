@@ -1,8 +1,9 @@
 #include <bvr/gui.h>
-#include <bvr/file.h>
+#include <bvr/window.h>
+#include <bvr/io.h>
 
-#include <SDL3/SDL.h>
-#include <glad/glad.h>
+// #include <SDL3/SDL.h>
+#include <bvr/gl.h>
 
 #include <malloc.h>
 
@@ -32,6 +33,8 @@ int bvr_create_canvas(bvr_canvas_t* context, const bvr_book_t* book){
 
     context->device.copy_event = bvri_clipboard_copy;
     context->device.paste_event = bvri_clipboard_paste;
+
+    context->device.texture_offset = 0;
 
     context->device.vs = sizeof(struct bvri_gui_vertex_s);
     context->device.vp = offsetof(struct bvri_gui_vertex_s, position);
@@ -63,10 +66,15 @@ int bvr_create_canvas(bvr_canvas_t* context, const bvr_book_t* book){
            BVR_SHADER_VERSION
            "precision mediump float;\n"
            "uniform sampler2D bvr_texture;\n"
+           "uniform sampler2DArray bvr_texture_array;\n"
+           "uniform float bvr_layer;\n"
            "in vec2 o_uvs;\n"
            "in vec4 o_color;\n"
            "void main(){\n"
-           "   gl_FragColor = o_color * texture2D(bvr_texture, o_uvs);\n"
+           "    if(bvr_layer < 0.0) {\n"
+           "        gl_FragColor = o_color * texture(bvr_texture, o_uvs); }\n"
+           "    else {"
+            "        gl_FragColor = o_color * texture(bvr_texture_array, vec3(o_uvs, bvr_layer)); }\n"
            "}\n";
         
         const char* shaders[2] = {vertex_shader, fragment_shader};
@@ -78,8 +86,20 @@ int bvr_create_canvas(bvr_canvas_t* context, const bvr_book_t* book){
         );
 
         context->device.texture = bvr_shader_register_uniform(
-            &context->device.shader, BVR_INT32, BVR_UNIFORM_NONE, 1, "bvr_texture"
+            &context->device.shader, BVR_TEXTURE_2D, BVR_UNIFORM_TEXTURE, 1, "bvr_texture"
         );
+
+        context->device.texture_array = bvr_shader_register_uniform(
+            &context->device.shader, BVR_TEXTURE_2D_ARRAY, BVR_UNIFORM_TEXTURE, 1, "bvr_texture_array"
+        );
+
+        context->device.texture_layer = bvr_shader_register_uniform(
+            &context->device.shader, BVR_FLOAT, BVR_UNIFORM_NONE, 1, "bvr_layer"
+        );
+
+        glUseProgram(context->device.shader.program);
+        glUniform1i(context->device.texture->location, 0);
+        glUniform1i(context->device.texture_array->location, 1); 
     }
 
     // create buffers
@@ -128,84 +148,108 @@ void bvr_canvas_new_frame(bvr_canvas_t* context){
     BVR_ASSERT(context);
 
     nk_input_begin(&context->context);
-
-    if(((context->win->events & SDL_EVENT_KEY_DOWN) == SDL_EVENT_KEY_DOWN) ||
-        (context->win->events & SDL_EVENT_KEY_UP) == SDL_EVENT_KEY_UP){
-        const uint8* state = (Uint8*)SDL_GetKeyboardState(0);
-        
+    
+    if(BVR_HAS_FLAG(context->win->events, BVR_EVENT_KEY)){
         if(context->win->inputs.keys[BVR_KEY_RIGHT_SHIFT] ||
            context->win->inputs.keys[BVR_KEY_LEFT_SHIFT]) {
             nk_input_key(&context->context, NK_KEY_SHIFT, 
-                NK_MAX(context->win->inputs.keys[BVR_KEY_LEFT_SHIFT] - 1, 
-                    context->win->inputs.keys[BVR_KEY_RIGHT_SHIFT] - 1)
+                NK_MAX(context->win->inputs.keys[BVR_KEY_LEFT_SHIFT] == BVR_INPUT_DOWN ? 0 : 1, 
+                    context->win->inputs.keys[BVR_KEY_RIGHT_SHIFT] == BVR_INPUT_DOWN ? 0 : 1
+                )
             );
 
             if(context->win->inputs.keys[BVR_KEY_Z]){
                 nk_input_key(&context->context, NK_KEY_TEXT_UNDO, 
-                    context->win->inputs.keys[BVR_KEY_Z] - 1);
+                    context->win->inputs.keys[BVR_KEY_Z] == BVR_INPUT_DOWN ? 0 : 1
+                );
             }
             if(context->win->inputs.keys[BVR_KEY_R]){
                 nk_input_key(&context->context, NK_KEY_TEXT_REDO, 
-                    context->win->inputs.keys[BVR_KEY_R] - 1);
+                    context->win->inputs.keys[BVR_KEY_R] == BVR_INPUT_DOWN ? 0 : 1
+                );
             }
             if(context->win->inputs.keys[BVR_KEY_C]){
                 nk_input_key(&context->context, NK_KEY_COPY, 
-                    context->win->inputs.keys[BVR_KEY_C] - 1);
+                    context->win->inputs.keys[BVR_KEY_C] == BVR_INPUT_DOWN ? 0 : 1
+                );
             }
             if(context->win->inputs.keys[BVR_KEY_P]){
                 nk_input_key(&context->context, NK_KEY_PASTE, 
-                    context->win->inputs.keys[BVR_KEY_P] - 1);
+                    context->win->inputs.keys[BVR_KEY_P] == BVR_INPUT_DOWN ? 0 : 1
+                );
             }
             if(context->win->inputs.keys[BVR_KEY_X]){
                 nk_input_key(&context->context, NK_KEY_CUT, 
-                    context->win->inputs.keys[BVR_KEY_X] - 1);
+                    context->win->inputs.keys[BVR_KEY_X] == BVR_INPUT_DOWN ? 0 : 1
+                );
             }
         }
 
         if(context->win->inputs.keys[BVR_KEY_LEFT]){
-            int down = context->win->inputs.keys[BVR_KEY_LEFT] - 1;
-            if (state[SDL_SCANCODE_LCTRL])
-                nk_input_key(&context->context, NK_KEY_TEXT_WORD_LEFT, down);
-            else nk_input_key(&context->context, NK_KEY_LEFT, down);
-        }
-        if(context->win->inputs.keys[BVR_KEY_RIGHT]){
-            int down = context->win->inputs.keys[BVR_KEY_RIGHT] - 1;
-            if (state[SDL_SCANCODE_LCTRL])
-                nk_input_key(&context->context, NK_KEY_TEXT_WORD_RIGHT, down);
-            else nk_input_key(&context->context, NK_KEY_RIGHT, down);
-        }
-    }
+            if(context->win->inputs.keys[BVR_KEY_LEFT_CONTROL]){
+                nk_input_key(&context->context, NK_KEY_TEXT_WORD_LEFT, 
+                    context->win->inputs.keys[BVR_KEY_LEFT_CONTROL] == BVR_INPUT_DOWN ? 0 : 1
+                );
 
-    if(((context->win->events & SDL_EVENT_MOUSE_BUTTON_UP) == SDL_EVENT_MOUSE_BUTTON_UP) ||
-        (context->win->events & SDL_EVENT_MOUSE_BUTTON_DOWN) == SDL_EVENT_MOUSE_BUTTON_DOWN){
-
-        float x, y;
-        SDL_GetMouseState(&x, &y);
-
-        {
-            int down = context->win->inputs.buttons[BVR_MOUSE_BUTTON_LEFT];
-
-            if(context->win->inputs.buttons[BVR_MOUSE_BUTTON_LEFT] == BVR_MOUSE_BUTTON_DOUBLE_PRESSED){
-                nk_input_button(&context->context, NK_BUTTON_DOUBLE, (int)x, (int)y, down);
             }
-            nk_input_button(&context->context, NK_BUTTON_LEFT, (int)x, (int)y, down);
+            else {
+                nk_input_key(&context->context, NK_KEY_LEFT, 
+                    context->win->inputs.keys[BVR_KEY_LEFT] == BVR_INPUT_DOWN ? 0 : 1
+                );
+            }
+            
         }
-        
-        nk_input_button(&context->context, NK_BUTTON_MIDDLE, (int)x, (int)y, context->win->inputs.buttons[BVR_MOUSE_BUTTON_MIDDLE]);
-        nk_input_button(&context->context, NK_BUTTON_RIGHT, (int)x, (int)y, context->win->inputs.buttons[BVR_MOUSE_BUTTON_RIGHT]);
+
+        if(context->win->inputs.keys[BVR_KEY_RIGHT]){
+            if(context->win->inputs.keys[BVR_KEY_RIGHT_CONTROL]){
+                nk_input_key(&context->context, NK_KEY_TEXT_WORD_RIGHT, 
+                    context->win->inputs.keys[BVR_KEY_RIGHT_CONTROL] == BVR_INPUT_DOWN ? 0 : 1
+                );
+
+            }
+            else {
+                nk_input_key(&context->context, NK_KEY_RIGHT, 
+                    context->win->inputs.keys[BVR_KEY_RIGHT] == BVR_INPUT_DOWN ? 0 : 1
+                );
+            }   
+        }
     }
 
-    if((context->win->events & SDL_EVENT_MOUSE_MOTION) == SDL_EVENT_MOUSE_MOTION){
-        if (((struct nk_context*)&context->context)->input.mouse.grabbed) {
-            int x = (int)((struct nk_context*)&context->context)->input.mouse.prev.x;
-            int y = (int)((struct nk_context*)&context->context)->input.mouse.prev.y;
-            nk_input_motion(&context->context, x + context->win->inputs.relative_motion[0], y + context->win->inputs.relative_motion[1]);
+    if(BVR_HAS_FLAG(context->win->events, BVR_EVENT_MOUSE)){
+        int x = context->win->inputs.mouse_position[0];
+        int y = context->win->inputs.mouse_position[1];
+
+        if(context->win->inputs.buttons[BVR_MOUSE_BUTTON_LEFT] == BVR_MOUSE_BUTTON_DOUBLE_PRESSED){
+            nk_input_button(&context->context, NK_BUTTON_DOUBLE, (int)x, (int)y, context->win->inputs.buttons[BVR_MOUSE_BUTTON_LEFT] == BVR_INPUT_DOWN ? 0 : 1);
         }
-        else {
-            nk_input_motion(&context->context, context->win->inputs.motion[0], context->win->inputs.motion[1]);
-        }
+
+        nk_input_button(
+            &context->context, NK_BUTTON_LEFT, (int)x, (int)y, 
+            context->win->inputs.buttons[BVR_MOUSE_BUTTON_LEFT] == BVR_INPUT_DOWN ? 0 : 1
+        );
+        
+        nk_input_button(
+            &context->context, NK_BUTTON_MIDDLE, (int)x, (int)y, 
+            context->win->inputs.buttons[BVR_MOUSE_BUTTON_MIDDLE] == BVR_INPUT_DOWN ? 0 : 1
+        );
+        
+        nk_input_button(
+            &context->context, NK_BUTTON_RIGHT, (int)x, (int)y, 
+            context->win->inputs.buttons[BVR_MOUSE_BUTTON_RIGHT] == BVR_INPUT_DOWN ? 0 : 1
+        );
+
+        nk_input_scroll(&context->context, nk_vec2(0, context->win->inputs.scroll));
     }
-    if((context->win->events & SDL_EVENT_TEXT_INPUT) == SDL_EVENT_TEXT_INPUT){
+
+    if(BVR_HAS_FLAG(context->win->events, BVR_EVENT_MOTION)){
+        context->context.input.mouse.pos.x = context->win->inputs.mouse_position[0];
+        context->context.input.mouse.pos.y = context->win->inputs.mouse_position[1];
+        context->context.input.mouse.delta.x = context->win->inputs.mouse_motion[0];
+        context->context.input.mouse.delta.y = context->win->inputs.mouse_motion[1];
+    }
+
+    // not use for now
+    if(BVR_HAS_FLAG(context->win->events, BVR_EVENT_TEXT)){
         nk_glyph glyph;
         memcpy(glyph, context->win->inputs.text_input, NK_UTF_SIZE);
         nk_input_glyph(&context->context, glyph);
@@ -217,7 +261,11 @@ void bvr_canvas_new_frame(bvr_canvas_t* context){
 void bvr_canvas_render(bvr_canvas_t* context){
     BVR_ASSERT(context);
 
-    uint32 texture_target = 0;
+    float tex_layer = -1.0f;
+    bvr_texture_t texture;
+    texture.target = BVR_TEXTURE_2D;
+    texture.unit = 0;
+    texture.id = 0;
 
     vec2 scale;
     BVR_CREATE_VEC2(scale, 1.0f, 1.0f);
@@ -233,15 +281,18 @@ void bvr_canvas_render(bvr_canvas_t* context){
     view[1][1] /= (GLfloat)context->win->framebuffer.height;
 
     // set blending and disable depth test
-    bvr_pipeline_state_enable(&bvr_get_instance()->pipeline.gui_pass);
+    bvr_pipeline_state_enable(&BVR_INSTANCE()->graphics.gui_pass);
 
     // update shaders
-    bvr_shader_set_uniform_raw(context->device.projection, &view[0][0]);
-    bvr_shader_set_uniform_raw(context->device.texture, &texture_target);
+    bvr_shader_set_uniform_raw(
+        context->device.projection, 
+        BVR_CREATE_RAW_PHANDLE(&view[0][0])
+    );
+
+    bvr_shader_set_uniform_raw(context->device.texture, BVR_CREATE_NULL_PHANDLE());
+    bvr_shader_set_uniform_raw(context->device.texture_array, BVR_CREATE_NULL_PHANDLE());
 
     bvr_shader_enable(&context->device.shader);
-
-    glActiveTexture(GL_TEXTURE0);
 
     {
         const struct nk_draw_command* cmd;
@@ -316,9 +367,28 @@ void bvr_canvas_render(bvr_canvas_t* context){
 
         nk_draw_foreach(cmd, &context->context, &context->device.cmds){
             if(!cmd->elem_count) continue;
-            BVR_ASSERT(cmd->texture.id);
 
-            glBindTexture(GL_TEXTURE_2D, cmd->texture.id);
+            if(cmd->texture.id >= 0){
+                texture.target = BVR_TEXTURE_2D;
+                texture.id = cmd->texture.id;
+                texture.unit = BVR_TEXTURE_UNIT0;
+
+                tex_layer = -1.0f;
+
+                bvr_shader_use_uniform(context->device.texture, &texture);
+            }
+            else {
+                texture.target = BVR_TEXTURE_2D_ARRAY;
+                texture.id = (-cmd->texture.id) >> 16;
+                texture.unit = BVR_TEXTURE_UNIT1;
+
+                tex_layer = (-cmd->texture.id) & 0xFFFF;
+
+                bvr_shader_use_uniform(context->device.texture_array, &texture);
+            }
+
+            bvr_shader_use_uniform(context->device.texture_layer, &tex_layer);
+
             glScissor((GLint)(cmd->clip_rect.x * scale[0]),
                 (GLint)((context->win->framebuffer.height - (GLint)(cmd->clip_rect.y + cmd->clip_rect.h)) * scale[1]),
                 (GLint)(cmd->clip_rect.w * scale[0]),
@@ -333,9 +403,9 @@ void bvr_canvas_render(bvr_canvas_t* context){
         nk_buffer_clear(&context->device.cmds);
     }
 
-    glDisableVertexAttribArray(0);
-    glDisableVertexAttribArray(1);
-    glDisableVertexAttribArray(2);
+    // glDisableVertexAttribArray(0);
+    // glDisableVertexAttribArray(1);
+    // glDisableVertexAttribArray(2);
 
     glUseProgram(0);
     glBindVertexArray(0);
@@ -345,7 +415,7 @@ void bvr_canvas_render(bvr_canvas_t* context){
     bvr_shader_disable();
 
     // reset pass
-    bvr_pipeline_state_enable(&bvr_get_instance()->pipeline.rendering_pass);
+    bvr_pipeline_state_enable(&BVR_INSTANCE()->graphics.rendering_pass);
 }
 
 static void bvri_clipboard_paste(nk_handle usr, struct nk_text_edit *edit){

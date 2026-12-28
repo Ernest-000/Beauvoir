@@ -1,9 +1,9 @@
 #include <bvr/image.h>
 #include <bvr/common.h>
-#include <bvr/file.h>
+#include <bvr/io.h>
 
 #include <bvr/shader.h>
-#include <bvr/scene.h>
+#include <bvr/book.h>
 
 #include <stdlib.h>
 #include <malloc.h>
@@ -11,7 +11,9 @@
 #include <string.h>
 #include <math.h>
 
-#include <glad/glad.h>
+#include <bvr/gl.h>
+
+#include <zlib.h>
 
 static int bvri_get_sformat(bvr_image_t* image){
     if(image->format == 16){
@@ -39,123 +41,477 @@ static int bvri_get_sformat(bvr_image_t* image){
 
 #ifndef BVR_NO_PNG
 
-#include <png.h>
-
 #define BVR_PNG_HEADER_LENGTH 8
+#define BVR_PNG_PLTE_MAX_ENTRIES 256
+#define BVR_PNG_TRNS_CHUNKS 256
+
+struct bvri_pngchunk_s {
+    uint64 offset;
+    uint32 length;
+    uint8 name[4];
+};
+
+struct bvri_pngIHDR_s {
+    uint32 width;
+    uint32 height;
+    uint8 bit_depth;
+    uint8 color_mode;
+    uint8 compression_mode;
+    uint8 filter_mode;
+    uint8 interlacing_mode;
+
+    uint8 channels;
+    uint32 color_format;
+};
+
+struct bvri_pngPHYS_s {
+    uint32 pixel_per_unit_x;
+    uint32 pixel_per_unit_y;
+    uint8 specifier;
+};
+
+struct bvri_pngIDAT_s {
+    // raw data from the IDAT chunk
+    uint8* packed;
+
+    // uncompressed data
+    uint8* unpacked;
+
+    uint32 packed_length;
+    uint32 avail_length;
+
+    uint32 unpacked_length;
+};
+
+struct bvri_pngPLTE_s {
+    struct {
+        uint8 r;
+        uint8 g;
+        uint8 b;
+        uint8 a;
+    } colors[BVR_PNG_PLTE_MAX_ENTRIES];
+};
+
+#define BVRI_PNG_FORMAT_GRAYSCALE 0
+#define BVRI_PNG_FORMAT_RGB 2
+#define BVRI_PNG_FORMAT_INDEX 3
+#define BVRI_PNG_FORMAT_GRAYSCALE_ALPHA 4
+#define BVRI_PNG_FORMAT_RGBA 6
+
+#define BVRI_PNG_FILTER_NONE 0
+#define BVRI_PNG_FILTER_SUB 1
+#define BVRI_PNG_FILTER_ADD 2
+#define BVRI_PNG_FILTER_AVERAGE 3
+#define BVRI_PNG_FILTER_PAETH 4
+#define BVRI_PNG_FILTER_AVERAGE_F 5
 
 static int bvri_is_png(FILE* __file) {
     fseek(__file, 0, SEEK_SET);
     uint8 header[BVR_PNG_HEADER_LENGTH];
     fread(header, 1, BVR_PNG_HEADER_LENGTH, __file);
-    return png_sig_cmp(header, 0, BVR_PNG_HEADER_LENGTH) == 0;
+
+    if(header[0] != 137) return 0;
+    return strncmp(&header[1], "PNG", 3) == 0;
 }
 
-static void bvri_png_error(png_structp sptr, png_const_charp cc){
-    BVR_ASSERT(cc || 0);
+static int bvri_is_chunk_type(struct bvri_pngchunk_s* chunk, const char* name){
+    if(chunk == NULL) return 0;
+    return strncmp(chunk->name, name, 4) == 0;
 }
 
-static void bvri_png_warn(png_structp sptr, png_const_charp cc){
-    BVR_PRINT(cc);
+static int bvri_paeth(int a, int b, int c){
+    int p = a + b - c;
+    int distance_a = abs(p - a);
+    int distance_b = abs(p - b);
+    int distance_c = abs(p - c);
+    if(distance_a <= distance_b && distance_a <= distance_c) return a;
+    if(distance_b <= distance_c) return b;
+    return c;
 }
 
+/**
+ * create a pixel array from a post deflated and unfiltered idat.
+ * @param ihdr ihdr bloc
+ * @param idat idat bloc
+ * @param plte plte bloc
+ * @param trns trns bloc
+ * @param pixels pixel array destination
+ * @param width destination width 
+ * @param height destination load
+ */
+static int bvri_load_png_raw(struct bvri_pngIHDR_s* ihdr, struct bvri_pngIDAT_s* idat, 
+    uint8* pixels, uint32 width, uint32 height){
+
+    // filter png's data after interlacing
+    uint8 channels = ihdr->channels;
+    if(ihdr->color_mode == BVRI_PNG_FORMAT_INDEX){
+        // setup for palette
+        channels = 1;
+    }
+
+    const uint32 byte_per_pixel = (ihdr->bit_depth * channels + 7) / 8;
+    const uint32 byte_per_line = (ihdr->width * ihdr->bit_depth * channels + 7) / 8;
+    const uint32 stride = ihdr->width * channels;
+
+    const uint8 first_row_filter[5] = {
+        BVRI_PNG_FILTER_NONE,
+        BVRI_PNG_FILTER_SUB,
+        BVRI_PNG_FILTER_NONE,
+        BVRI_PNG_FILTER_AVERAGE_F,
+        BVRI_PNG_FILTER_SUB
+    };
+
+    uint8* buffer = calloc(2, byte_per_line); 
+    BVR_ASSERT(buffer);
+
+    uint8* current = buffer;
+    uint8* prior = buffer + byte_per_line;
+
+    for (size_t y = 0; y < height; y++)
+    {
+        uint8* row = idat->unpacked + (y * (byte_per_line + 1));
+        uint8* pixel = pixels + (height - 1 - y) * stride;
+
+        int filter = *row++;
+
+        // invalid filter
+        if(filter > 5){
+            free(buffer);
+            return BVR_FALSE;
+        }
+
+        if(y == 0){
+            filter = first_row_filter[filter];
+        }
+
+        switch (filter)
+        {
+        case BVRI_PNG_FILTER_NONE: // no filter
+            memcpy(current, row, byte_per_line);
+            break;
+        
+        case BVRI_PNG_FILTER_SUB: // sub filter
+            for (size_t i = 0; i < byte_per_line; i++)
+            {
+                uint8 p = (i >= byte_per_pixel) ? current[i - byte_per_pixel] : 0;
+                current[i] = (uint8)(row[i] + p);
+            }
+            break;
+
+        case BVRI_PNG_FILTER_ADD: // add filter
+            for (size_t i = 0; i < byte_per_line; i++)
+            {
+                current[i] = (uint8)(row[i] + prior[i]);
+            }
+            break;
+
+        case BVRI_PNG_FILTER_AVERAGE: // avg filter
+            for (size_t i = 0; i < byte_per_line; i++)
+            {
+                uint8 p = (i >= byte_per_pixel) ? current[i - byte_per_pixel] : 0;
+                current[i] = (uint8)(row[i] + (uint8)((int)(p + prior[i]) / 2));
+            }
+            break;
+
+        case BVRI_PNG_FILTER_AVERAGE_F: // avg filter for first row
+            for (size_t i = 0; i < byte_per_line; i++)
+            {
+                uint8 p = (i >= byte_per_pixel) ? current[i - byte_per_pixel] : 0;
+                current[i] = (uint8)(row[i] + (int)((int)p / 2));
+            }
+            break;
+            
+        case BVRI_PNG_FILTER_PAETH:
+            for (size_t i = 0; i < byte_per_line; i++)
+            {
+                uint8 a = (i >= byte_per_pixel) ? current[i - byte_per_pixel] : 0;
+                uint8 b = prior[i];
+                uint8 c = (i >= byte_per_pixel) ? prior[i - byte_per_pixel] : 0;
+                current[i] = (uint8)(row[i] + bvri_paeth(a, b, c));
+            }
+            
+            break;
+
+        default: // fallback, normally not used
+            memcpy(current, row, byte_per_line);
+            break;
+        }
+
+        if(ihdr->bit_depth < 8){
+            // grayscale ?
+            // idk what to do here :<
+            memcpy(pixel, current, stride);
+        }
+        else if(ihdr->bit_depth == 8){
+            memcpy(pixel, current, stride);
+        }
+        else {
+            //memcpy(pixel, current, stride);
+
+            uint8* dest = pixel;
+            uint16* src = (uint16*)current;
+            for (size_t i = 0; i < stride; i++, ++pixel, ++current)
+            {
+                dest[0] = (uint8)(current[0] >> 8);
+            }
+            
+        }
+        // TODO: 
+        //- normalize for < 8 bits (expend each component)
+        //- normalize for >= 16 bits (convert to 8bits images)
+        // BVR_ASSERT(ihdr->bit_depth == 8);
+
+        // swap row
+        uint8* t = prior;
+        prior = current;
+        current = t;
+    }
+
+    free(buffer);
+
+    return BVR_TRUE;
+}
+
+/*
+    https://www.libpng.org/pub/png/spec/1.2/PNG-Contents.html
+    https://www.w3.org/TR/PNG-Filters.html
+*/
 static int bvri_load_png(bvr_image_t* image, FILE* file){
-    BVR_ASSERT(image);
-    BVR_ASSERT(file);
+    fseek(file, BVR_PNG_HEADER_LENGTH, SEEK_SET);
 
-    png_structp pngldr;
-    png_infop pnginfo;
-    uint32 width, height;
-    uint64 rowbytes;
-    int compression;
-    int depth, color_type, interlace_type;
+    struct bvri_pngIHDR_s ihdr;
+    struct bvri_pngPHYS_s phys;
+    struct bvri_pngPLTE_s plte;
+    struct bvri_pngIDAT_s idat;
 
-    pngldr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, bvri_png_error, bvri_png_warn);
-    BVR_ASSERT(pngldr);
+    // width and height tells if the idhr chunk
+    // has been read before loading pixel data
+    ihdr.width = 0;
+    ihdr.height = 0;
 
-    pnginfo = png_create_info_struct(pngldr);
-    BVR_ASSERT(pnginfo);
+    idat.packed = NULL;
+    idat.unpacked = NULL;
+    idat.packed_length = 0;
+    idat.unpacked_length = 0;
+    idat.avail_length = 0;
 
-    if(setjmp(png_jmpbuf(pngldr))){
-        png_destroy_read_struct(&pngldr, &pnginfo, NULL);
+    // chunch buffer
+    struct bvri_pngchunk_s chunk;
+
+    do {
+        // read chunk infos
+        chunk.length = bvr_freadu32_be(file);
+        chunk.name[0] = bvr_freadu8_be(file);
+        chunk.name[1] = bvr_freadu8_be(file);
+        chunk.name[2] = bvr_freadu8_be(file);
+        chunk.name[3] = bvr_freadu8_be(file);
+        chunk.offset = ftell(file);
+
+        // BVR_PRINTF("%i %i %i", chunk.length, chunk.offset, 0);
+ 
+        if(bvri_is_chunk_type(&chunk, "IDAT")){
+            BVR_ASSERT(ihdr.width > 0 && ihdr.height > 0);
+
+            // realloc if needed
+            if(idat.avail_length <= chunk.length){
+                idat.avail_length = idat.avail_length + chunk.length * 2;
+                idat.packed = realloc(idat.packed, idat.avail_length + idat.packed_length);
+                BVR_ASSERT(idat.packed);
+            }
+
+            fread(&idat.packed[idat.packed_length], sizeof(char), chunk.length, file);
+            idat.packed_length += chunk.length;
+            idat.avail_length -= chunk.length;
+        }
+        else if(bvri_is_chunk_type(&chunk, "PLTE")){
+            // chunk size must contains 3 color components
+            BVR_ASSERT(chunk.length % 3 == 0);
+
+            for (size_t i = 0; i < chunk.length / 3; i++)
+            {
+                plte.colors[i].r = bvr_freadu8_be(file); // red
+                plte.colors[i].g = bvr_freadu8_be(file); // green
+                plte.colors[i].b = bvr_freadu8_be(file); // blue
+                plte.colors[i].a = 255;
+            }
+        }
+        else if(bvri_is_chunk_type(&chunk, "pHYs")){
+            phys.pixel_per_unit_x = bvr_freadu32_be(file);
+            phys.pixel_per_unit_y = bvr_freadu32_be(file);
+            phys.specifier = bvr_freadu8_be(file);
+        }
+        else if(bvri_is_chunk_type(&chunk, "tRNS")){
+            // read plte alphas
+            if(ihdr.color_mode == BVRI_PNG_FORMAT_INDEX){
+                
+                // use trns
+                ihdr.channels = 4;
+                ihdr.color_format = BVR_RGBA;
+
+                for (size_t i = 0; i < chunk.length; i++)
+                {
+                    plte.colors[i].a = bvr_freadu8_be(file);
+                }
+            }
+            else {
+                BVR_PRINT("tRNS chunk founded but ignored. tRNS is yet not implemented for grayscales and truecolor");
+            }
+        }
+        else if(bvri_is_chunk_type(&chunk, "IHDR")){
+            // read ihdr informations
+            ihdr.width = bvr_freadu32_be(file);
+            ihdr.height = bvr_freadu32_be(file);
+            ihdr.bit_depth = bvr_freadu8_be(file);
+            ihdr.color_mode = bvr_freadu8_be(file);
+            ihdr.compression_mode = bvr_freadu8_be(file);
+            ihdr.filter_mode = bvr_freadu8_be(file);
+            ihdr.interlacing_mode = bvr_freadu8_be(file);
+
+            switch (ihdr.color_mode)
+            {
+            case BVRI_PNG_FORMAT_GRAYSCALE:
+                ihdr.channels = 1;
+                ihdr.color_format = BVR_R;
+                break; /* grayscale*/
+
+            case BVRI_PNG_FORMAT_RGB:
+                ihdr.channels = 3;
+                ihdr.color_format = BVR_RGB;
+                break; /* rgb */
+
+            case BVRI_PNG_FORMAT_INDEX:
+                ihdr.channels = 3;
+                ihdr.color_format = BVR_RGB;
+                break; /* index */
+
+            case BVRI_PNG_FORMAT_GRAYSCALE_ALPHA:
+                ihdr.channels = 2;
+                ihdr.color_format = BVR_RG;
+                break; /* grayscale + alpha */
+
+            case BVRI_PNG_FORMAT_RGBA:
+                ihdr.channels = 4;
+                ihdr.color_format = BVR_RGBA;
+                break; /* rgba */
+
+            default:
+                ihdr.channels = 1;
+                ihdr.color_format = BVR_R;
+                break;
+            }
+        }
+        else if(bvri_is_chunk_type(&chunk, "IEND")){
+            // no-op
+        }
+        else {
+            //BVR_PRINTF("unknown chunk (%.4s)", chunk.name);
+            // unknown chunck
+        }   
+
+        fseek(file, chunk.offset + chunk.length, SEEK_SET);
+        bvr_freadu32_be(file); // CRC
+
+    } while(chunk.length > 0);
+
+    if(idat.packed == NULL || idat.packed_length == 0){
+        BVR_PRINT("failed to read png's data :/");
+        
+        free(idat.packed);
         return BVR_FALSE;
     }
 
-    fseek(file, BVR_PNG_HEADER_LENGTH, SEEK_SET);
+    if(ihdr.width == 0 && ihdr.height == 0){
+        BVR_PRINT("IHDR chunk is missing!");
 
-    png_init_io(pngldr, file);
-    png_set_sig_bytes(pngldr, BVR_PNG_HEADER_LENGTH);
-    png_read_info(pngldr, pnginfo);
-
-    //image->width = png_get_image_width(pngldr, pnginfo);
-    //image->height = png_get_image_height(pngldr, pnginfo);
-    //image->depth = png_get_bit_depth(pngldr, pnginfo);
-    //color_type = png_get_color_type(pngldr, pnginfo);
-
-    png_get_IHDR(pngldr, pnginfo,
-        &width, &height, &depth, &color_type,
-        &interlace_type, &compression, NULL
-    );
-
-    if(color_type == PNG_COLOR_TYPE_PALETTE){
-        png_set_palette_to_rgb(pngldr);
-    }
-    
-    if(color_type == PNG_COLOR_TYPE_GRAY && depth < 8){
-        png_set_expand_gray_1_2_4_to_8(pngldr);
+        free(idat.packed);
+        return BVR_FALSE;
     }
 
-    if(png_get_valid(pngldr, pnginfo, PNG_INFO_tRNS)){
-        png_set_tRNS_to_alpha(pngldr);
-    }
-
-    if(depth == 16){
-        png_set_strip_16(pngldr);
-    }
-    else if(depth < 8){
-        png_set_packing(pngldr);
-    }
-
-    png_read_update_info(pngldr, pnginfo);
-    color_type = png_get_color_type(pngldr, pnginfo);
-
-    switch (color_type)
+    // uncompress raw data
     {
-    case PNG_COLOR_TYPE_RGB:
-        image->format = BVR_RGB;
-        image->channels = 3;
-        break;
-    case PNG_COLOR_TYPE_RGB_ALPHA:
-        image->format = BVR_RGBA;
-        image->channels = 4;
-        break;
-    default:
-        BVR_PRINTF("color type %x is not supported!", color_type);
-        png_destroy_read_struct(&pngldr, &pnginfo, NULL);
-        break;
+        uint32 byte_per_line = (ihdr.width * ihdr.bit_depth + 7) / 8;
+        uint32 raw_size = byte_per_line * ihdr.height * ihdr.channels + ihdr.height; // we add the filter mode per row
+        idat.unpacked_length = raw_size; // assume this is the correct size
+        idat.unpacked = malloc(idat.unpacked_length);
+        BVR_ASSERT(idat.unpacked);
+
+        z_stream stream = {0};
+        stream.next_in = idat.packed;
+        stream.avail_in = idat.packed_length;
+        stream.next_out = idat.unpacked;
+        stream.avail_out = idat.unpacked_length;
+
+        BVR_ASSERT(inflateInit(&stream) == Z_OK);
+
+        int status = inflate(&stream, Z_FINISH);
+        inflateEnd(&stream);
+
+        BVR_ASSERT(status == Z_STREAM_END);
     }
 
-    image->width = (int)width;
-    image->height = (int)height;
-    image->depth = (int)depth;
+    image->width = ihdr.width;
+    image->height = ihdr.height;
+    image->channels = ihdr.channels;
+    image->depth = 8; // images are normalized for 
+    image->format = ihdr.color_format;
     image->sformat = bvri_get_sformat(image);
 
-    rowbytes = png_get_rowbytes(pngldr, pnginfo);
-    image->pixels = malloc(image->height * rowbytes * sizeof(uint8));
-    uint8** rowp = malloc(image->height * sizeof(uint8*));
+    image->pixels = malloc(ihdr.width * ihdr.height * ihdr.channels);
     BVR_ASSERT(image->pixels);
-    BVR_ASSERT(rowp);
 
-    for (uint64 i = 0; i < image->height; i++)
-    {
-        rowp[image->height - i - 1] = image->pixels + i * rowbytes;
+    // do do-interlacing
+    if(ihdr.interlacing_mode){
+        BVR_ASSERT(0);
+    }
+    else {
+        if(!bvri_load_png_raw(&ihdr, &idat, image->pixels, ihdr.width, ihdr.height)){
+            free(idat.packed);
+            free(idat.unpacked);
+            return BVR_FALSE;
+        }
     }
 
-    png_read_image(pngldr, rowp);
+    if(ihdr.color_mode == BVRI_PNG_FORMAT_INDEX){
+        uint32 byte_per_line = ihdr.width;
+        uint8* indexed_pixels = malloc(byte_per_line * ihdr.height);
+        BVR_ASSERT(indexed_pixels);
 
-    free(rowp);
-    png_destroy_read_struct(&pngldr, &pnginfo, NULL);
+        memcpy(indexed_pixels, image->pixels, byte_per_line * ihdr.height);
         
-    return image->pixels == NULL;
+        uint8* pixel = image->pixels;
+        if(ihdr.channels == 3){
+            // do rgb
+            for (size_t i = 0; i < ihdr.width * ihdr.height; i++)
+            {
+                pixel[0] = plte.colors[indexed_pixels[i]].r;
+                pixel[1] = plte.colors[indexed_pixels[i]].g;
+                pixel[2] = plte.colors[indexed_pixels[i]].b;
+                pixel += 3;
+            }
+            
+        }
+        else {
+            // do rgba
+            for (size_t i = 0; i < ihdr.width * ihdr.height; i++)
+            {
+                pixel[0] = plte.colors[indexed_pixels[i]].r;
+                pixel[1] = plte.colors[indexed_pixels[i]].g;
+                pixel[2] = plte.colors[indexed_pixels[i]].b;
+                pixel[3] = plte.colors[indexed_pixels[i]].a;
+                pixel += 4;
+            }
+            
+        }
+
+        free(indexed_pixels);
+    }
+
+    free(idat.packed);
+    free(idat.unpacked);
+    idat.packed = NULL;
+    idat.unpacked = NULL;
+
+    return BVR_TRUE;
 }
 
 #endif
@@ -315,6 +671,34 @@ static int bvri_load_bmp(bvr_image_t* image, FILE* file){
                 BVR_ASSERT(unpacked_bytes == stride_length);
             }
         }
+    }
+    else if(header.compression_method == 3){
+        // do huffman decompressing
+
+        uint32 avail_out = image->width * image->height * image->channels;
+        uint32 avail_in = bvr_fsize(file) - ftell(file);
+        BVR_ASSERT(avail_in > 0);
+        
+        uint8* unpacked = malloc(avail_in);        
+        BVR_ASSERT(unpacked);
+        BVR_ASSERT(fread(unpacked, sizeof(char), avail_in, file));
+
+        BVR_PRINTF("%i %i", avail_out, avail_in);
+
+        z_stream stream;
+        stream.zalloc = NULL;
+        stream.zfree = NULL;
+        stream.opaque = NULL;
+        stream.avail_in = avail_in;
+        stream.next_in = unpacked;
+        stream.avail_out = avail_out;
+        stream.next_out = image->pixels;
+
+        inflateInit(&stream);
+        inflate(&stream, Z_NO_FLUSH);
+        inflateEnd(&stream);
+
+        free(unpacked);
     }
     else {
         BVR_ASSERT(0 && "compression not supported");
@@ -1018,6 +1402,7 @@ static int bvri_load_psd(bvr_image_t* image, FILE* file){
     image_data_section.packed_buffer = NULL;
     image_data_section.rle_pack_lengths = NULL;
     image_data_section.compression = bvr_freadu16_be(file);
+
     {
         if(image_data_section.compression == 0){
             // proceed to RAW uncompression 
@@ -1409,16 +1794,16 @@ void bvr_destroy_image(bvr_image_t* image){
     image->layers.data = NULL;
 }
 
-static int bvri_create_texture_base(bvr_texture_t* texture){
+static int bvri_setup_texture(bvr_texture_t* texture){
     glGenTextures(1, &texture->id);
     glBindTexture(texture->target, texture->id);
     
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, texture->image.width);
-    glPixelStorei(GL_UNPACK_IMAGE_HEIGHT, texture->image.height);
+    GL_PIXEL_STOREI(GL_UNPACK_ALIGNMENT, 1);
+    GL_PIXEL_STOREI(GL_UNPACK_ROW_LENGTH, texture->image.width);
+    GL_PIXEL_STOREI(GL_UNPACK_IMAGE_HEIGHT, texture->image.height);
 
     glTexParameteri(texture->target, GL_TEXTURE_BASE_LEVEL, 0);
-    glTexParameteri(texture->target, GL_TEXTURE_MAX_LEVEL, 1);
+    glTexParameteri(texture->target, GL_TEXTURE_MAX_LEVEL, 0);
     glTexParameteri(texture->target, GL_TEXTURE_WRAP_S, (int)texture->wrap);
     glTexParameteri(texture->target, GL_TEXTURE_WRAP_T, (int)texture->wrap);
     glTexParameteri(texture->target, GL_TEXTURE_MIN_FILTER, (int)texture->filter);
@@ -1451,7 +1836,7 @@ int bvr_create_view_texture(const bvr_composite_t* composite, bvr_texture_t* ori
         dest->image.height = origin->tiles.height;
     }
 
-    BVR_ASSERT(bvri_create_texture_base(dest));
+    BVR_ASSERT(bvri_setup_texture(dest));
     
     if(origin->target == BVR_TEXTURE_2D){
         dest->id = origin->id;
@@ -1465,7 +1850,7 @@ int bvr_create_view_texture(const bvr_composite_t* composite, bvr_texture_t* ori
         bvr_composite_enable(composite, NULL);
         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, origin->id, 0, layer);
 
-        glReadnPixels(0, 0, 
+        GL_READ_PIXEL(0, 0, 
             dest->image.width, dest->image.height, dest->image.format, GL_UNSIGNED_BYTE,
             dest->image.width * dest->image.height * dest->image.channels, dest->image.pixels
         );
@@ -1490,15 +1875,20 @@ int bvr_create_texture_2d(bvr_texture_t* texture, bvr_image_t* image, int filter
     BVR_ASSERT(texture);
     BVR_ASSERT(image);
 
+    // copy image data
+    if(image != &texture->image){
+        texture->image = *image;
+    }
+
     texture->filter = filter;
     texture->wrap = wrap;
     texture->id = 0;
     texture->unit = 0;
     texture->target = GL_TEXTURE_2D;
 
-    texture->tiles.width = texture->image.width;
-    texture->tiles.height = texture->image.height;
-    texture->tiles.target_id = 0;
+    texture->tiles.width = image->width;
+    texture->tiles.height = image->height;
+    texture->tiles.brush = 0;
     texture->tiles.tile_per_column = 1;
     texture->tiles.tile_per_row = 1;
     texture->tiles.padding[0] = 0;
@@ -1506,15 +1896,20 @@ int bvr_create_texture_2d(bvr_texture_t* texture, bvr_image_t* image, int filter
     texture->tiles.padding[2] = 0;
     texture->tiles.padding[3] = 0;
 
-    if(!bvri_create_texture_base(texture)){
+    if(!bvri_setup_texture(texture)){
         bvr_destroy_texture(texture);
         return BVR_FALSE;
     }
 
-    glTexStorage2D(
-        texture->target, 1, 
+    BVR_ASSERT(texture->image.width < GL_MAX_3D_TEXTURE_SIZE);
+    BVR_ASSERT(texture->image.height < GL_MAX_3D_TEXTURE_SIZE);
+
+    GL_TEX_STORAGE_2D(
+        texture->target, 
+        texture->image.format,
+        GL_UNSIGNED_BYTE,
         texture->image.sformat, 
-        image->width, image->height
+        texture->image.width, texture->image.height
     );
 
     glTexSubImage2D(
@@ -1530,6 +1925,7 @@ int bvr_create_texture_2d(bvr_texture_t* texture, bvr_image_t* image, int filter
 
     free(image->pixels);
     image->pixels = NULL;
+    texture->image.pixels = NULL;
 
     return BVR_TRUE;
 }
@@ -1537,14 +1933,19 @@ int bvr_create_texture_2d(bvr_texture_t* texture, bvr_image_t* image, int filter
 int bvr_create_texture_3d(bvr_texture_t* texture, bvr_image_t* image, int filter, int wrap){
     BVR_ASSERT(texture);
     BVR_ASSERT(image);
+
+    // copy image data
+    if(image != &texture->image){
+        texture->image = *image;
+    }
     
     texture->filter = filter;
     texture->wrap = wrap;
     texture->target = GL_TEXTURE_2D_ARRAY;
 
-    texture->tiles.width = texture->image.width;
-    texture->tiles.height = texture->image.height;
-    texture->tiles.target_id = 0;
+    texture->tiles.width = image->width;
+    texture->tiles.height = image->height;
+    texture->tiles.brush = 0;
     texture->tiles.tile_per_column = 1;
     texture->tiles.tile_per_row = 1;
     texture->tiles.padding[0] = 0;
@@ -1556,22 +1957,28 @@ int bvr_create_texture_3d(bvr_texture_t* texture, bvr_image_t* image, int filter
     texture->unit = 0;
 
     if(!image->layers.data){
-        bvri_create_empty_layer(&texture->image);
+        bvri_create_empty_layer(image);
     }
 
-    if(!bvri_create_texture_base(texture)){
+    if(!bvri_setup_texture(texture)){
         bvr_destroy_texture(texture);
         return BVR_FALSE;
     }
 
-    glTexStorage3D(
-        texture->target, 1, 
+    BVR_ASSERT(texture->image.width < GL_MAX_3D_TEXTURE_SIZE);
+    BVR_ASSERT(texture->image.height < GL_MAX_3D_TEXTURE_SIZE);
+    BVR_ASSERT(texture->image.depth < GL_MAX_3D_TEXTURE_SIZE);
+
+    GL_TEX_STORAGE_3D(
+        texture->target, 
+        image->format,
+        GL_UNSIGNED_BYTE,
         image->sformat,
         image->width, image->height, 
-        image->layers.size / sizeof(bvr_layer_t)
+        BVR_BUFFER_COUNT(texture->image.layers)
     );
 
-    for (uint64 layer = 0; layer < image->layers.size / sizeof(bvr_layer_t); layer++)
+    for (uint64 layer = 0; layer < BVR_BUFFER_COUNT(texture->image.layers); layer++)
     {
 
 #ifndef BVR_NO_FLIP
@@ -1604,6 +2011,7 @@ int bvr_create_texture_3d(bvr_texture_t* texture, bvr_image_t* image, int filter
 
     free(image->pixels);
     image->pixels = NULL;
+    texture->image.pixels = NULL;
 
     return BVR_TRUE;
 }
@@ -1635,13 +2043,13 @@ int bvr_create_texture_atlasf(bvr_texture_t* texture, FILE* file,
 
     bvr_create_imagef(&texture->image, file);
     if(!texture->image.pixels){
-        BVR_PRINT("invalid image!");
+        BVR_PRINT("invalid atlas!");
         return BVR_FALSE;
     }
 
     texture->filter = filter;
     texture->wrap = wrap;
-    texture->target = GL_TEXTURE_2D_ARRAY;
+    texture->target = GL_TEXTURE_2D;
     texture->id = 0;
     texture->unit = 0;
 
@@ -1660,68 +2068,40 @@ int bvr_create_texture_atlasf(bvr_texture_t* texture, FILE* file,
         texture->tiles.height = desc->tile_height;    
     }
 
-    texture->tiles.target_id = 0;
+    texture->tiles.brush = 0;
     texture->tiles.padding[0] = desc->padding_bottom;
     texture->tiles.padding[1] = desc->padding_left;
     texture->tiles.padding[2] = desc->padding_right;
     texture->tiles.padding[3] = desc->padding_top;
 
-    if(!bvri_create_texture_base(texture)){
+    if(!bvri_setup_texture(texture)){
         bvr_destroy_texture(texture);
         return BVR_FALSE;
     }
 
-    glTexStorage3D(
-        texture->target, 1, 
-        texture->image.sformat,
-        texture->tiles.width, texture->tiles.height, 
-        texture->tiles.tile_per_column * texture->tiles.tile_per_row
+    BVR_ASSERT(texture->image.width < GL_MAX_3D_TEXTURE_SIZE);
+    BVR_ASSERT(texture->image.height < GL_MAX_3D_TEXTURE_SIZE);
+    BVR_ASSERT(texture->image.depth < GL_MAX_3D_TEXTURE_SIZE);
+
+    GL_TEX_STORAGE_2D(
+        texture->target,
+        texture->image.format,
+        GL_UNSIGNED_BYTE,
+        texture->image.sformat, 
+        texture->image.width, texture->image.height
     );
 
-    uint32 offset_x;
-    uint32 offset_y;
-#ifndef BVR_NO_FLIP
-    for (size_t y = 0; y < texture->tiles.tile_per_column; y++)
-    {
-        for (size_t x = 0; x < texture->tiles.tile_per_row; x++)
-        {
-            offset_x = x * texture->tiles.width;
-            offset_y = y * texture->tiles.height;
+    glTexSubImage2D(
+        texture->target, 0, 0, 0, 
+        texture->image.width, texture->image.height, 
+        texture->image.format, 
+        GL_UNSIGNED_BYTE, 
+        texture->image.pixels
+    );
 
-            glTexSubImage3D(
-                texture->target, 0, 0, 0, 
-                (texture->tiles.tile_per_column - y - 1) * texture->tiles.tile_per_row + x,
-                texture->tiles.width,
-                texture->tiles.height,
-                1, texture->image.format, GL_UNSIGNED_BYTE,
-                &texture->image.pixels[(offset_y * texture->image.width + offset_x) * texture->image.channels]
-            );
-        }        
-    }
-#else
-    for (size_t y = 0; y < texture->tiles.tile_per_column; y++)
-    {
-        for (size_t x = 0; x < texture->tiles.tile_per_row; x++)
-        {
-            offset_x = x * texture->tiles.width;
-            offset_y = y * texture->tiles.height;
-
-            glTexSubImage3D(
-                texture->target, 0, 0, 0, 
-                y * texture->tiles.tile_per_row + x,
-                texture->tiles.width,
-                texture->tiles.height,
-                1, texture->image.format, GL_UNSIGNED_BYTE,
-                &texture->image.pixels[(offset_y * texture->image.width + offset_x) * texture->image.channels]
-            );
-        }        
-    }
-#endif
-    
     glGenerateMipmap(texture->target);
-
     glBindTexture(texture->target, 0);
-    
+
     free(texture->image.pixels);
     texture->image.pixels = NULL;
 
@@ -1729,7 +2109,7 @@ int bvr_create_texture_atlasf(bvr_texture_t* texture, FILE* file,
 }
 
 void bvr_texture_enable(bvr_texture_t* texture){
-    glActiveTexture(BVR_TEXTURE_UNIT0 + texture->unit);
+    glActiveTexture(GL_TEXTURE0 + texture->unit);
     glBindTexture(texture->target, texture->id);
 }
 
@@ -1740,7 +2120,9 @@ void bvr_texture_disable(bvr_texture_t* texture){
 void bvr_destroy_texture(bvr_texture_t* texture){
     BVR_ASSERT(texture);
 
-    glDeleteTextures(1, &texture->id);
+    if(texture->id > 0){
+        glDeleteTextures(1, &texture->id);
+    }
     
     bvr_destroy_image(&texture->image);
 }
@@ -1750,6 +2132,7 @@ int bvr_create_composite(bvr_composite_t* composite, bvr_image_t* target){
 
     composite->framebuffer = 0;
     composite->tex = 0;
+    composite->unit = BVR_TEXTURE_UNIT0;
     composite->image = target;
 
     // if there is no target
@@ -1769,7 +2152,7 @@ int bvr_create_composite(bvr_composite_t* composite, bvr_image_t* target){
     glBindTexture(GL_TEXTURE_2D, composite->tex);
     glTexImage2D(
         GL_TEXTURE_2D, 0, 
-        GL_RGB, 
+        GL_RGB8, 
         composite->image->width, 
         composite->image->height, 
         0, GL_RGB, GL_UNSIGNED_BYTE, 
@@ -1795,74 +2178,77 @@ int bvr_create_composite(bvr_composite_t* composite, bvr_image_t* target){
 void bvr_composite_enable(bvr_composite_t* composite, bvr_transform_t* const transform){
     BVR_ASSERT(composite && composite->framebuffer);
 
+    if(!transform){
+        // invalid transform, no-op
+        return;
+    }
+
     glBindFramebuffer(GL_FRAMEBUFFER, composite->framebuffer);
 
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     glViewport(0, 0, composite->image->width, composite->image->height);
 
-    // try to copy previous framebuffer content onto the current framebuffer
-    if(bvr_get_instance()->pipeline.state.framebuffer && transform){
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, bvr_get_instance()->pipeline.state.framebuffer->buffer);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, composite->framebuffer);
+    // glBindFramebuffer(GL_READ_FRAMEBUFFER, BVR_INSTANCE()->graphics.state.framebuffer->buffer);
+    // glBindFramebuffer(GL_DRAW_FRAMEBUFFER, composite->framebuffer);
+    
+    // float hw = composite->image->width * 0.5f;
+    // float hh = composite->image->height * 0.5f;
+    
+    // vec2 src0, src1;
+    // vec4 world0, world1;
+    
+    // world0[0] = -hw;
+    // world0[1] = -hh;
+    // world0[2] = 0.0f;
+    // world0[3] = 1.0f;
+    
+    // world1[0] = +hw;
+    // world1[1] = +hh;
+    // world1[2] = 0.0f;
+    // world1[3] = 1.0f;
+    
+    // mat4_mul_vec4(world0, transform->world, world0);
+    // mat4_mul_vec4(world1, transform->world, world1);
+    
+    // bvr_world_to_screen(BVR_CAMERA(), world0, src0);
+    // bvr_world_to_screen(BVR_CAMERA(), world1, src1);
+    
+    // glBlitFramebuffer(
+    //      src0[0], src0[1], src1[0], src1[1], 
+    //      0.0f, 0.0f, composite->image->width, composite->image->height,
+    //      GL_COLOR_BUFFER_BIT, GL_NEAREST
+    // );
 
-        float hw = composite->image->width * 0.5f;
-        float hh = composite->image->height * 0.5f;
-
-        vec2 src0, src1;
-        vec4 world0, world1;
-
-        world0[0] = -hw;
-        world0[1] = -hh;
-        world0[2] = 0.0f;
-        world0[3] = 0.0f;
-
-        world1[0] = +hw;
-        world1[1] = +hh;
-        world1[2] = 0.0f;
-        world1[3] = 0.0f;
-
-        mat4_mul_vec4(world0, transform->matrix, world0);
-        mat4_mul_vec4(world1, transform->matrix, world1);
-
-        bvr_world_to_screen(&bvr_get_instance()->page->camera, world0, src0);
-        bvr_world_to_screen(&bvr_get_instance()->page->camera, world1, src1);
-
-        glBlitFramebuffer(
-            src0[0], src0[1], src1[0], src1[1], 
-            0.0f, 0.0f, composite->image->width, composite->image->height,
-            GL_COLOR_BUFFER_BIT, GL_NEAREST
-        );
-
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-        glBindFramebuffer(GL_FRAMEBUFFER, composite->framebuffer);
-    }
+    // glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    // glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    // glBindFramebuffer(GL_FRAMEBUFFER, composite->framebuffer);
 }
 
 void bvr_composite_prepare(bvr_composite_t* composite){
     BVR_ASSERT(composite);
     
     glBindTexture(GL_TEXTURE_2D, composite->tex);
-    glActiveTexture(GL_TEXTURE0);
+    glActiveTexture( GL_TEXTURE0 + composite->unit);
+    
+    bvr_pipeline_state_enable(&BVR_INSTANCE()->graphics.composite_pass);
 }
 
 void bvr_composite_disable(bvr_composite_t* composite){
     // if there is a working framebuffer
-    if(bvr_get_instance()->pipeline.state.framebuffer){
-        glBindFramebuffer(GL_FRAMEBUFFER, bvr_get_instance()->pipeline.state.framebuffer->buffer);
+    if(BVR_INSTANCE()->graphics.state.framebuffer){
+        glBindFramebuffer(GL_FRAMEBUFFER, BVR_INSTANCE()->graphics.state.framebuffer->buffer);
         glViewport(0, 0, 
-            bvr_get_instance()->pipeline.state.framebuffer->width, 
-            bvr_get_instance()->pipeline.state.framebuffer->height
+            BVR_INSTANCE()->graphics.state.framebuffer->width, 
+            BVR_INSTANCE()->graphics.state.framebuffer->height
         );
     }
-    // use default framebuffer and window's screen size
     else {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, 
-            bvr_get_instance()->window.framebuffer.width, 
-            bvr_get_instance()->window.framebuffer.height
+            BVR_INSTANCE()->window.framebuffer.width, 
+            BVR_INSTANCE()->window.framebuffer.height
         );
     }
 }

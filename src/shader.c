@@ -1,77 +1,18 @@
 #include <bvr/shader.h>
 #include <bvr/math.h>
-#include <bvr/file.h>
+#include <bvr/io.h>
 #include <bvr/image.h>
 
 #include <string.h>
 #include <memory.h>
 #include <malloc.h>
 
-#include <glad/glad.h>
+#include <bvr/gl.h>
+
+// add extensions
+#include "shaderext.c"
 
 #define BVR_MAX_GLSL_HEADER_SIZE 100
-
-// vertex shader struct
-static const char* __ext_s_vdata = "struct V_DATA {\n"
-	"   vec3 position;\n"
-	"   vec2 uvs;\n"
-    "   vec3 normals;\n"
-    "};\n";
-
-// light shader struct
-static const char* __ext_s_vlight = "struct V_LIGHT {\n"
-"	vec4 position;\n"
-"	vec4 direction;\n"
-"	vec4 color;\n"
-"};\n";
-
-static const char* __ext_s_layer = "struct L_DATA {\n"
-"	int index;\n"
-"	int blend;\n"
-"	float opacity;\n"
-"};\n";
-
-// light related function(s)
-static const char* __ext_f_light = "vec4 calc_light(vec4 color, V_LIGHT light, V_DATA vertex){\n"
-"	vec3 l_color;\n"
-"	float intensity = light.color.a / 255;\n"
-"	float ambiant_intensity = light.position.w / 255;\n"
-"	vec3 norm = normalize(vertex.normals);\n"
-"	vec3 light_direction = normalize(light.position.xyz - vertex.position);\n"
-"	vec3 diffuse = vec3(intensity) * max(dot(norm, light_direction), 0.0);\n"
-"	vec3 ambiant = vec3(ambiant_intensity);\n"
-"	l_color = diffuse + ambiant;\n"
-"	return vec4(l_color, 1.0) * vec4(light.color.rgb, 1.0);\n"
-"}\n";
-
-static const char* __ext_f_layer = "L_DATA create_layer(int layer){\n"
-"	L_DATA info;\n"
-"   info.index = 0xFF & layer;\n"
-"   info.blend = (0xFF00 & layer) >> 8;\n"
-"   info.opacity = ((0xFF0000 & layer) >> 16) / 255.0;\n"
-"	return info;\n"
-"}\n"
-"vec4 calc_blending(vec4 composite, vec4 pixel, L_DATA layer){\n"
-"    vec3 blend = pixel.rgb;\n"
-"    float alpha = pixel.a * layer.opacity;\n"
-    // normal and passthrough
-"    if(layer.blend == 0 || layer.blend == 1){ return mix(composite, pixel, alpha);}"
-    // multiply
-"    if(layer.blend == 4){blend = composite.rgb * pixel.rgb;}\n"
-    // screen
-"    else if(layer.blend == 9){ blend = 1.0 - (1.0 - composite.rgb) * (1.0 - pixel.rgb);}\n"
-    // overlay
-"    else if(layer.blend == 13){\n"
-"        blend = mix(2.0 * composite.rgb * pixel.rgb, \n"
-"       1.0 - 2.0*(1.0-composite.rgb)*(1.0-pixel.rgb),\n"
-"            step(0.5, composite.rgb));\n"
-"    }\n"
-    // darken
-"    else if(layer.blend == 3){blend = min(composite.rgb, pixel.rgb);}\n"
-    // lighten
-"    else if(layer.blend == 8){blend = max(composite.rgb, pixel.rgb);}\n"
-"    return mix(composite, vec4(blend, 1.0), alpha);\n"
-"}\n";
 
 static int bvri_compile_shader(uint32* shader, bvr_string_t* const content, int type);
 static int bvri_compile_shader_raw(uint32* shader, const char* content, int type);
@@ -144,7 +85,7 @@ static int bvri_register_shader_stage(bvr_shader_t* program, bvr_shader_stage_t*
     strncpy(shader_header_str, header, strnlen(header, 100));
     strncat(shader_header_str, "#define \0", 10);
     strncat(shader_header_str, name, strnlen(name, 100));
-    strncat(shader_header_str, "\n", 1);
+    strncat(shader_header_str, "\n", 2);
 
     bvr_create_string(&shader_str, shader_header_str);
 
@@ -216,8 +157,8 @@ int bvr_create_shaderf(bvr_shader_t* shader, FILE* file, const int flags){
 
     // read file
     bvr_create_string(&file_content, NULL);
-    BVR_ASSERT(bvr_read_file(&file_content, file));
-    
+    BVR_ASSERT(bvr_fread(&file_content, file));
+
     // create shader's program
     shader->program = glCreateProgram();
     shader->flags = flags;
@@ -316,11 +257,10 @@ shader_ctr_bindings:
 
     // create transform uniform
     shader->uniforms[0].location = glGetUniformLocation(shader->program, BVR_UNIFORM_TRANSFORM_NAME);
-    shader->uniforms[0].memory.data = NULL;
-    shader->uniforms[0].memory.size = sizeof(mat4x4);
-    shader->uniforms[0].memory.elemsize = sizeof(mat4x4);
+    shader->uniforms[0].handle = BVR_CREATE_NULL_PHANDLE();
     shader->uniforms[0].name.string = NULL;
     shader->uniforms[0].name.length = 0;
+    shader->uniforms[0].count = 1;
     shader->uniforms[0].type = BVR_MAT4;
     shader->uniforms[0].tags = BVR_UNIFORM_TRANSFORM;
     if (shader->blocks[0].location == -1) {
@@ -362,7 +302,7 @@ int bvr_create_shader_raw(bvr_shader_t* shader, const char** strings, const int 
     }
 
     // if there is a fragment shader stage
-    if(BVR_HAS_FLAG(flags, BVR_VERTEX_SHADER)){
+    if(BVR_HAS_FLAG(flags, BVR_FRAGMENT_SHADER)){
         shader->shaders[shader->shader_count].type = GL_FRAGMENT_SHADER;
 
         bvri_compile_shader_raw(&shader->shaders[shader->shader_count].shader, 
@@ -392,11 +332,10 @@ int bvr_create_shader_raw(bvr_shader_t* shader, const char** strings, const int 
     // does not need a transform.
     shader->uniforms[0].location = glGetUniformLocation(shader->program, BVR_UNIFORM_TRANSFORM_NAME);
     if (shader->blocks[0].location != -1) {
-        shader->uniforms[0].memory.data = NULL;
-        shader->uniforms[0].memory.size = sizeof(mat4x4);
-        shader->uniforms[0].memory.elemsize = sizeof(mat4x4);
+        shader->uniforms[0].handle = BVR_CREATE_NULL_PHANDLE(); // maybe create an empty one? idk
         shader->uniforms[0].name.string = NULL;
         shader->uniforms[0].name.length = 0;
+        shader->uniforms[0].count = 1;
         shader->uniforms[0].type = BVR_MAT4;
         shader->uniforms[0].tags = BVR_UNIFORM_TRANSFORM;
     }
@@ -445,38 +384,38 @@ int bvr_create_shader_raw(bvr_shader_t* shader, const char** strings, const int 
     bvri_link_shader(shader->program);
 }*/
 
-void bvr_create_uniform_buffer(uint32* buffer, uint64 size, uint32 binding_point){
-    glGenBuffers(1, buffer);
-    glBindBuffer(GL_UNIFORM_BUFFER, *buffer);
-    glBufferData(GL_UNIFORM_BUFFER, size, NULL, GL_DYNAMIC_DRAW);
-    glBindBuffer(GL_UNIFORM_BUFFER, 0);
-
-    glBindBufferRange(GL_UNIFORM_BUFFER, binding_point, *buffer, 0, size);
-}
-
-void bvr_enable_uniform_buffer(uint32 buffer){
-    glBindBuffer(GL_UNIFORM_BUFFER, buffer);
-}
-
-void bvr_uniform_buffer_set(uint32 offset, uint64 size, void* data){
-    glBufferSubData(GL_UNIFORM_BUFFER, offset, size, data);
-}
-
-void* bvr_uniform_buffer_map(uint32 offset, uint64 size){
-    return glMapBufferRange(GL_UNIFORM_BUFFER, offset, size, GL_MAP_READ_BIT);
-}
-
-void bvr_uniform_buffer_close(){
-    glUnmapBuffer(GL_UNIFORM_BUFFER);
-}
-
-void bvr_destroy_uniform_buffer(uint32* buffer){
-    if(!buffer){
-        return;
-    }
-
-    glDeleteBuffers(1, buffer);
-}
+// void bvr_create_uniform_buffer(uint32* buffer, uint64 size, uint32 binding_point){
+//     glGenBuffers(1, buffer);
+//     glBindBuffer(GL_UNIFORM_BUFFER, *buffer);
+//     glBufferData(GL_UNIFORM_BUFFER, size, NULL, GL_DYNAMIC_DRAW);
+//     glBindBuffer(GL_UNIFORM_BUFFER, 0);
+// 
+//     glBindBufferRange(GL_UNIFORM_BUFFER, binding_point, *buffer, 0, size);
+// }
+// 
+// void bvr_enable_uniform_buffer(uint32 buffer){
+//     glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+// }
+// 
+// void bvr_uniform_buffer_set(uint32 offset, uint64 size, void* data){
+//     glBufferSubData(GL_UNIFORM_BUFFER, offset, size, data);
+// }
+// 
+// void* bvr_uniform_buffer_map(uint32 offset, uint64 size){
+//     return glMapBufferRange(GL_UNIFORM_BUFFER, offset, size, GL_MAP_READ_BIT);
+// }
+// 
+// void bvr_uniform_buffer_close(){
+//     glUnmapBuffer(GL_UNIFORM_BUFFER);
+// }
+// 
+// void bvr_destroy_uniform_buffer(uint32* buffer){
+//     if(!buffer){
+//         return;
+//     }
+// 
+//     glDeleteBuffers(1, buffer);
+// }
 
 bvr_shader_uniform_t* bvr_shader_register_uniform(bvr_shader_t* shader, int type, enum bvr_uniform_tag_e tag, int count, const char* name){
     BVR_ASSERT(shader);
@@ -499,15 +438,15 @@ bvr_shader_uniform_t* bvr_shader_register_uniform(bvr_shader_t* shader, int type
 
     if(location != -1){
         shader->uniforms[shader->uniform_count].location = location;
+        shader->uniforms[shader->uniform_count].count = count;
         shader->uniforms[shader->uniform_count].type = type;
         shader->uniforms[shader->uniform_count].tags = tag;
 
         // memory buffer store only store a pointer
-        shader->uniforms[shader->uniform_count].memory.elemsize = elemsize;
-        shader->uniforms[shader->uniform_count].memory.size = count * elemsize;
+        shader->uniforms[shader->uniform_count].handle.origin = BVR_PHANDLE_NONE;
 
         // no need to allocate something, just avoid bad freeing
-        shader->uniforms[shader->uniform_count].memory.data = NULL;
+        shader->uniforms[shader->uniform_count].handle.pointer.raw.pointer = NULL;
 
         bvr_create_string(&shader->uniforms[shader->uniform_count].name, name);
 
@@ -518,23 +457,25 @@ bvr_shader_uniform_t* bvr_shader_register_uniform(bvr_shader_t* shader, int type
     return NULL;
 }
 
-bvr_shader_uniform_t* bvr_shader_register_texture(bvr_shader_t* shader, int type, void* texture, const char* name)
+bvr_shader_uniform_t* bvr_shader_register_texture(bvr_shader_t* shader, int type, bvr_phandle_t texture, const char* name)
 {
     BVR_ASSERT(shader);
     BVR_ASSERT(name);
 
     // TODO: find another test?
     BVR_ASSERT(BVR_IS_AVAIL_TYPE(type));
+    BVR_ASSERT(BVR_IS_AVAIL_TEXTURE(type));
 
     // create a new uniform
     bvr_shader_uniform_t* uniform = bvr_shader_register_uniform(shader, type, BVR_UNIFORM_TEXTURE, 1, name);
     if(uniform){
         // just copy texture's pointer
-        uniform->memory.data = texture;
+        uniform->handle = texture;
     }
     else {
         BVR_PRINT("failed to register texture's uniform");
     }
+
     return uniform;
 }
 
@@ -566,27 +507,12 @@ bvr_shader_block_t* bvr_shader_register_block(bvr_shader_t* shader, const char* 
     }
 }
 
-int bvr_shader_set_uniform_raw(bvr_shader_uniform_t* uniform, void* data){
+int bvr_shader_set_uniform_raw(bvr_shader_uniform_t* uniform, bvr_phandle_t handle){
     if(!uniform) {
         return BVR_FALSE;
     }
-    
-    if(data){
-        // copy raw pointer
-        uniform->memory.data = data;
-        return BVR_TRUE;
-    }
-    else {
-        BVR_PRINTF("failed to copy %s's data!", uniform->name.string);
-        return BVR_FALSE;
-    }
-}
 
-int bvr_shader_set_uniform(bvr_shader_t* shader, const char* name, void* data){
-    BVR_ASSERT(shader);
-    BVR_ASSERT(name);
-
-    return bvr_shader_set_uniform_raw(bvr_find_uniform(shader, name), data);
+    uniform->handle = handle;
 }
 
 void bvr_shader_use_uniform(bvr_shader_uniform_t* uniform, void* data){
@@ -602,34 +528,34 @@ void bvr_shader_use_uniform(bvr_shader_uniform_t* uniform, void* data){
     // if user does input custom data, it will use 
     // uniform memory's data 
     if(!data){
-        data = uniform->memory.data;
+        data = bvr_phandle_get(&uniform->handle);
     }
 
     if(data){
         switch (uniform->type)
         {
         case BVR_FLOAT: 
-            glUniform1fv(uniform->location, BVR_BUFFER_COUNT(uniform->memory), (float*)data); 
+            glUniform1fv(uniform->location, uniform->count, (float*)data); 
             break;
 
         case BVR_INT32: 
-            glUniform1iv(uniform->location, BVR_BUFFER_COUNT(uniform->memory), (int*)data); 
+            glUniform1iv(uniform->location, uniform->count, (int*)data); 
             break;
         
         case BVR_VEC2:
-            glUniform2fv(uniform->location, BVR_BUFFER_COUNT(uniform->memory), (float*)data);
+            glUniform2fv(uniform->location, uniform->count, (float*)data);
             break;
 
         case BVR_VEC3:
-            glUniform3fv(uniform->location, BVR_BUFFER_COUNT(uniform->memory), (float*)data);
+            glUniform3fv(uniform->location, uniform->count, (float*)data);
             break;
 
         case BVR_VEC4:
-            glUniform4fv(uniform->location, BVR_BUFFER_COUNT(uniform->memory), (float*)data);
+            glUniform4fv(uniform->location, uniform->count, (float*)data);
             break;
 
         case BVR_MAT4: 
-            glUniformMatrix4fv(uniform->location, BVR_BUFFER_COUNT(uniform->memory), GL_FALSE, (float*)data); 
+            glUniformMatrix4fv(uniform->location, uniform->count, GL_FALSE, (float*)data); 
             break;
         
         case BVR_TEXTURE_2D:
@@ -637,6 +563,7 @@ void bvr_shader_use_uniform(bvr_shader_uniform_t* uniform, void* data){
         case BVR_TEXTURE_2D_ARRAY:            
             {
                 bvr_texture_t* texture = (bvr_texture_t*)data;
+                // BVR_PRINTF("atlas %i", texture->id);
 
                 bvr_texture_enable(texture);
                 glUniform1i(uniform->location, (int)texture->unit);
@@ -644,7 +571,7 @@ void bvr_shader_use_uniform(bvr_shader_uniform_t* uniform, void* data){
             break;
 
         case BVR_TEXTURE_2D_LAYER_STRUCT:
-            glUniform1iv(uniform->location, BVR_BUFFER_COUNT(uniform->memory), (int*)data);
+            glUniform1iv(uniform->location, uniform->count, (int*)data);
             break;
 
         case BVR_TEXTURE_2D_COMPOSITE:
@@ -652,7 +579,7 @@ void bvr_shader_use_uniform(bvr_shader_uniform_t* uniform, void* data){
                 bvr_composite_t* composite = (bvr_composite_t*)data;
 
                 bvr_composite_prepare(composite);
-                glUniform1i(uniform->location, (int)0);
+                glUniform1i(uniform->location, (int)composite->unit);
             }
 
         default:
@@ -686,7 +613,8 @@ void bvr_destroy_shader(bvr_shader_t* shader){
     for (uint64 uniform = 0; uniform < shader->uniform_count; uniform++)
     {
         bvr_destroy_string(&shader->uniforms[uniform].name);
-        shader->uniforms[uniform].memory.data = NULL;
+        shader->uniforms[uniform].handle.origin = BVR_PHANDLE_NONE;
+        shader->uniforms[uniform].handle.pointer.raw.pointer = NULL;
     }
 
     glDeleteProgram(shader->program);

@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="gtk" version="4.0"/>
+  <object class="GtkAdjustment" id="adjustment1">
+    <property name="upper">100</property>
+    <property name="step-increment">1</property>
+    <property name="page-increment">10</property>
+  </object>
+  <object class="GtkBox" id="wlayout">
+    <property name="width-request">1000</property>
+    <property name="height-request">800</property>
+    <property name="hexpand">1</property>
+    <property name="vexpand">1</property>
+    <child>
+      <object class="GtkBox">
+        <property name="width-request">1000</property>
+        <property name="height-request">800</property>
+        <property name="hexpand">1</property>
+        <property name="vexpand">1</property>
+        <property name="orientation">vertical</property>
+        <child>
+          <object class="GtkBox" id="wmenu">
+            <property name="height-request">25</property>
+            <property name="baseline-position">top</property>
+            <child>
+              <placeholder/>
+            </child>
+            <child>
+              <placeholder/>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkPaned" id="ulayout">
+            <property name="focusable">1</property>
+            <property name="hexpand">1</property>
+            <property name="vexpand">1</property>
+            <property name="orientation">vertical</property>
+            <property name="position">550</property>
+            <property name="start-child">
+              <object class="GtkPaned" id="user-layout">
+                <property name="resize-start-child">0</property>
+                <property name="focusable">1</property>
+                <property name="position">764</property>
+                <property name="wide-handle">1</property>
+                <property name="start-child">
+                  <object class="GtkPaned" id="viewport-panel">
+                    <property name="shrink-end-child">0</property>
+                    <property name="resize-end-child">0</property>
+                    <property name="focusable">1</property>
+                    <property name="wide-handle">1</property>
+                    <property name="start-child">
+                      <object class="GtkBox" id="whierarchy">
+                        <property name="orientation">vertical</property>
+                        <child>
+                          <object class="GtkLabel" id="scname">
+                            <property name="label" translatable="1">Scene</property>
+                          </object>
+                        </child>
+                        <child>
+                          <placeholder/>
+                        </child>
+                      </object>
+                    </property>
+                    <property name="end-child">
+                      <object class="GtkBox" id="viewport-container">
+                        <property name="width-request">500</property>
+                        <property name="height-request">500</property>
+                        <property name="hexpand">1</property>
+                        <property name="vexpand">1</property>
+                        <property name="orientation">vertical</property>
+                        <child>
+                          <object class="GtkLabel" id="vname">
+                            <property name="label" translatable="1">Viewport</property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkBox" id="mviewport">
+                            <child>
+                              <object class="GtkSpinButton" id="speedctrl">
+                                <property name="hexpand">1</property>
+                                <property name="focusable">1</property>
+                                <property name="text" translatable="1">Speed</property>
+                                <property name="adjustment">adjustment1</property>
+                                <property name="climb-rate">1</property>
+                                <property name="digits">2</property>
+                                <property name="value">2</property>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkBox" id="wviewport">
+                            <property name="vexpand">1</property>
+                            <property name="orientation">vertical</property>
+                            <child>
+                              <placeholder/>
+                            </child>
+                          </object>
+                        </child>
+                      </object>
+                    </property>
+                  </object>
+                </property>
+                <property name="end-child">
+                  <object class="GtkBox" id="inspecto-container">
+                    <property name="orientation">vertical</property>
+                    <child>
+                      <object class="GtkLabel" id="name">
+                        <property name="label" translatable="1">Inspector</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkBox" id="winspector">
+                        <property name="vexpand">1</property>
+                        <property name="orientation">vertical</property>
+                        <child>
+                          <placeholder/>
+                        </child>
+                      </object>
+                    </child>
+                  </object>
+                </property>
+              </object>
+            </property>
+            <property name="end-child">
+              <object class="GtkBox" id="clayout">
+                <property name="orientation">vertical</property>
+                <child>
+                  <placeholder/>
+                </child>
+              </object>
+            </property>
+          </object>
+        </child>
+      </object>
+    </child>
+  </object>
+</interface>

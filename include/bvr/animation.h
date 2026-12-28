@@ -1,7 +1,13 @@
 #pragma once
 
-#include <bvr/buffer.h>
 #include <bvr/image.h>
+#include <bvr/collections/buffer.h>
+#include <bvr/collections/pool.h>
+#include <bvr/collections/string.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #if !defined(BVR_INTERPOLATE)
     #define BVR_LINEAR_INTERPOLATE(_start, _end, t) (_start + ((_end - _start) * t))
@@ -42,6 +48,12 @@ enum bvr_behaviour_tree_flags_e {
     BVR_BEHAVIOUR_TREE_KEEP_ON_STATE
 };  
 
+// celframe opaque
+struct bvr_celframe_s;
+
+// keyframe opaque
+struct bvr_keyframe_s;
+
 /**
  * This is an animation track. It will target a pointer that 
  * might change over the animation.
@@ -58,11 +70,13 @@ typedef struct bvr_animation_handle_s {
     uint32 type;
     uint32 flags;
 
-    void(*interop_func)(void* start, void* end, float t);
+    void(*interop_func)(struct bvr_keyframe_s* start, struct bvr_keyframe_s* end, float t);
 } bvr_animation_handle_t;   
 
 struct bvr_keyframe_s {
     bvr_animation_handle_t* target;
+    float time;
+    
     char buffer[20];
 };
 
@@ -173,7 +187,7 @@ BVR_H_FUNC int bvr_animation_add_keyframe(bvr_animation_t* anim, const char* tra
     BVR_ASSERT(track);
 
     bvr_animation_handle_t* handle;
-    BVR_POOL_FOR_EACH(handle, anim->tracks)
+    BVR_POOL_FOR_EACH(anim->tracks, handle)
     {
         if(!handle->name.length){
             continue;
@@ -283,3 +297,7 @@ BVR_H_FUNC void bvr_behaviour_tree_change_state(bvr_behaviour_tree_t* tree, cons
 }
 
 void bvr_destroy_behaviour_tree(bvr_behaviour_tree_t* machine);
+
+#ifdef __cplusplus
+}
+#endif

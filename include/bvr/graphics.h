@@ -1,11 +1,15 @@
 #pragma once
 
 #include <bvr/math.h>
-#include <bvr/buffer.h>
 
 #include <bvr/mesh.h>
 #include <bvr/shader.h>
 #include <bvr/image.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 
 #define BVR_BLEND_DISABLE   0x000
 #define BVR_BLEND_ENABLE    0x001
@@ -33,6 +37,12 @@
 
 #define BVR_SCISSORS_DISABLE 0x00
 #define BVR_SCISSORS_ENABLE 0x01
+
+#define BVR_FACE_CULLING_DISABLE 0x02
+#define BVR_FACE_CULLING_ENABLE 0x04
+
+#define BVR_WIREFRAME_DISABLE 0x08
+#define BVR_WIREFRAME_ENABLE 0x10
 
 #if !defined(BVR_MAX_DRAW_COMMAND)
     #define BVR_MAX_DRAW_COMMAND 258
@@ -81,6 +91,11 @@ typedef struct bvr_pipeline_s {
      *    State use to render GUI to the screen
      */
     struct bvr_pipeline_state_s gui_pass;
+
+    /**
+     *
+    */
+    struct bvr_pipeline_state_s composite_pass;
 
     /**
      *    State use to push the rendering framebuffer 
@@ -132,7 +147,7 @@ void bvr_pipeline_state_enable(struct bvr_pipeline_state_s* const state);
  * @param bvr_draw_command_s
  * @return (void)
  */
-void bvr_pipeline_draw_cmd(struct bvr_draw_command_s* cmd);
+void bvr_pipeline_do_draw_cmd(struct bvr_pipeline_state_s* state, struct bvr_draw_command_s* cmd);
 
 /**
  * @brief Add a draw command to the draw queue. The command will be sorted and drawn when the 
@@ -201,3 +216,7 @@ void bvr_destroy_framebuffer(bvr_framebuffer_t* framebuffer);
 void bvr_create_predefs(struct bvr_predefs* predefs);
 
 void bvr_destroy_predefs(struct bvr_predefs* predefs);
+
+#ifdef __cplusplus
+}
+#endif

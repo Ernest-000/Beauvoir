@@ -1,10 +1,10 @@
 #include <bvr/graphics.h>
 
-#include <glad/glad.h>
+#include <bvr/gl.h>
 
 #include <bvr/math.h>
 #include <bvr/common.h>
-#include <bvr/scene.h>
+#include <bvr/book.h>
 
 #include <memory.h>
 #include <malloc.h>
@@ -19,52 +19,83 @@ void bvr_pipeline_state_enable(struct bvr_pipeline_state_s* const state){
     // flags
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_CULL_FACE);
-    
+
     if(BVR_HAS_FLAG(state->flags, BVR_SCISSORS_ENABLE)){
         glEnable(GL_SCISSOR_TEST);
     }
+
+    if(BVR_HAS_FLAG(state->flags, BVR_FACE_CULLING_ENABLE)){
+        glEnable(GL_CULL_FACE);
+    }
+
+    // force ogl to use the first vertex for
+    // geometry shaders (only for ogl desktop i guess)
+#ifdef BVR_USE_GLDESK
+    // glProvokingVertex(GL_FIRST_VERTEX_CONVENTION);
+#endif
 }
 
-void bvr_pipeline_draw_cmd(struct bvr_draw_command_s* cmd){
+void bvr_pipeline_do_draw_cmd(struct bvr_pipeline_state_s* state, struct bvr_draw_command_s* cmd){
+    // check for invalid buffer
+    BVR_ASSERT(cmd->array_buffer >= 1 && cmd->vertex_buffer >= 1);
+
+    // invalid shader
+    // if(!cmd->shader || !cmd->shader->program){
+    //     if(BVR_INSTANCE()->predefs.is_available){
+    //         cmd->shader = &BVR_INSTANCE()->predefs.c_shaders.c_invalid_shader;
+    //     }
+    // }
+
     // try to apply local uniform
     bvr_shader_set_uniform_raw(
         bvr_find_uniform_tag(cmd->shader, BVR_UNIFORM_LOCAL_TRANSFORM), 
-        cmd->vertex_group.matrix
+        BVR_CREATE_RAW_PHANDLE(cmd->vertex_group.matrix)
     );
 
     bvr_shader_enable(cmd->shader);
 
     glBindVertexArray(cmd->array_buffer);
     glBindBuffer(GL_ARRAY_BUFFER, cmd->vertex_buffer);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cmd->element_buffer);
 
-    for (uint64 i = 0; i < cmd->attrib_count; i++)
-    {
-        glEnableVertexAttribArray(i);
-    }
+    // for (uint64 i = 0; i < cmd->attrib_count; i++)
+    // {
+    //     glEnableVertexAttribArray(i);
+    // }
     
+    // overwrite drawmonde if wireframe is enabled
+    if(BVR_HAS_FLAG(state->flags, BVR_WIREFRAME_ENABLE)){
+        cmd->draw_mode = GL_LINE_STRIP_ADJACENCY;      
+    }
+
     // if use element 
     if(cmd->element_buffer){ 
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cmd->element_buffer);
+
         glDrawRangeElements(
             cmd->draw_mode, 
             cmd->vertex_group.element_offset,
             cmd->vertex_group.element_offset + cmd->vertex_group.element_count,
             cmd->vertex_group.element_count,
-            cmd->element_type, NULL
+            cmd->element_type, 
+            NULL
         );
     }
     else {
-        glDrawArrays(cmd->draw_mode, cmd->vertex_group.element_offset, cmd->vertex_group.element_count);
+        glDrawArrays(
+            cmd->draw_mode, 
+            cmd->vertex_group.element_offset, 
+            cmd->vertex_group.element_count
+        );
     }
 
-    for (uint64 i = 0; i < cmd->attrib_count; i++)
-    {
-        glDisableVertexAttribArray(i);
-    }
+    // for (uint64 i = 0; i < cmd->attrib_count; i++)
+    // {
+    //     glDisableVertexAttribArray(i);
+    // }
 
-    glBindVertexArray(cmd->array_buffer);
-    glBindBuffer(GL_ARRAY_BUFFER, cmd->vertex_buffer);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cmd->element_buffer);
+    glBindVertexArray(0);
+    // glBindBuffer(GL_ARRAY_BUFFER, 0);
+    // glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 
     bvr_shader_disable();
 }
@@ -73,21 +104,21 @@ void bvr_pipeline_add_draw_cmd(struct bvr_draw_command_s* cmd){
     BVR_ASSERT(cmd);
 
     // old invalid shader implementation
-    // if(!cmd->shader->program && bvr_get_instance()->predefs.is_available){
-    //     cmd->shader = &bvr_get_instance()->predefs.c_shaders.c_invalid_shader;
+    // if(!cmd->shader->program && BVR_INSTANCE()->predefs.is_available){
+    //     cmd->shader = &BVR_INSTANCE()->predefs.c_shaders.c_invalid_shader;
     //     BVR_PRINT("invalid shader!");
     // }
 
-    if(bvr_get_instance()->pipeline.command_count + 1 < BVR_MAX_DRAW_COMMAND){
+    if(BVR_INSTANCE()->graphics.command_count + 1 < BVR_MAX_DRAW_COMMAND){
         memcpy(
-            &bvr_get_instance()->pipeline.commands[bvr_get_instance()->pipeline.command_count++], 
+            &BVR_INSTANCE()->graphics.commands[BVR_INSTANCE()->graphics.command_count++], 
             cmd, sizeof(struct bvr_draw_command_s)
         );
     }
 }
 
 void bvr_poll_errors(void){
-#if 0
+#if !defined(GLAD_GL_KHR_debug)
     char found_error = 0;
     uint32 err;
 
@@ -163,11 +194,11 @@ int bvr_create_framebuffer(bvr_framebuffer_t* framebuffer, const uint16 width, c
              half_width,   half_height, 1.0f, 1.0f,
         };
 
-        glGenVertexArrays(1, &framebuffer->vertex_buffer);
-        glBindVertexArray(framebuffer->vertex_buffer);
+        glGenVertexArrays(1, &framebuffer->array_buffer);
+        glBindVertexArray(framebuffer->array_buffer);
 
-        glGenBuffers(1, &framebuffer->array_buffer);
-        glBindBuffer(GL_ARRAY_BUFFER, framebuffer->array_buffer);
+        glGenBuffers(1, &framebuffer->vertex_buffer);
+        glBindBuffer(GL_ARRAY_BUFFER, framebuffer->vertex_buffer);
 
         glBufferData(GL_ARRAY_BUFFER, 24 * sizeof(float), &quad, GL_STATIC_DRAW);
 
@@ -219,7 +250,7 @@ void bvr_framebuffer_enable(bvr_framebuffer_t* framebuffer){
     glViewport(0, 0, framebuffer->width, framebuffer->height);
 
     // update pipeline state
-    bvr_get_instance()->pipeline.state.framebuffer = framebuffer;
+    BVR_INSTANCE()->graphics.state.framebuffer = framebuffer;
 }
 
 void bvr_framebuffer_disable(bvr_framebuffer_t* framebuffer){
@@ -227,16 +258,16 @@ void bvr_framebuffer_disable(bvr_framebuffer_t* framebuffer){
     glViewport(0, 0, framebuffer->target_width, framebuffer->target_height);
 
     // update pipeline state
-    bvr_get_instance()->pipeline.state.framebuffer = NULL;
+    BVR_INSTANCE()->graphics.state.framebuffer = NULL;
 }
 
 void bvr_framebuffer_clear(bvr_framebuffer_t* framebuffer, vec3 const color){
-    glClearColor(color[0], color[1], color[2], 1.0f);
+    glClearColor(color[0], color[1], color[2], 0.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 }
 
 void bvr_framebuffer_blit(bvr_framebuffer_t* framebuffer){
-    bvr_shader_t* shader = &bvr_get_instance()->predefs.c_shaders.c_framebuffer_shader;
+    bvr_shader_t* shader = &BVR_INSTANCE()->predefs.c_shaders.c_framebuffer_shader;
 
     mat4x4 ortho;
     float half_width = framebuffer->width * 0.5f;
@@ -249,23 +280,24 @@ void bvr_framebuffer_blit(bvr_framebuffer_t* framebuffer){
     );
 
     BVR_ASSERT(bvr_shader_set_uniform_raw(
-        &shader->uniforms[0], &ortho[0][0]
+        bvr_find_uniform_tag(shader, BVR_UNIFORM_PROJECTION), 
+        BVR_CREATE_RAW_PHANDLE(&ortho[0][0])
     ));
 
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
     bvr_shader_enable(shader);
 
-    glBindVertexArray(framebuffer->vertex_buffer);
+    glBindVertexArray(framebuffer->array_buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, framebuffer->vertex_buffer);
+
     glBindTexture(GL_TEXTURE_2D, framebuffer->color_buffer);
 
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
+    // glEnableVertexAttribArray(0);
+    // glEnableVertexAttribArray(1);
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
-    glDisableVertexAttribArray(1);
-    glDisableVertexAttribArray(0);
+    // glDisableVertexAttribArray(1);
+    // glDisableVertexAttribArray(0);
 
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -276,8 +308,8 @@ void bvr_framebuffer_blit(bvr_framebuffer_t* framebuffer){
 void bvr_destroy_framebuffer(bvr_framebuffer_t* framebuffer){
     bvr_destroy_shader(&framebuffer->shader);
 
-    glDeleteVertexArrays(1, &framebuffer->vertex_buffer);
-    glDeleteBuffers(1, &framebuffer->array_buffer);
+    glDeleteVertexArrays(1, &framebuffer->array_buffer);
+    glDeleteBuffers(1, &framebuffer->vertex_buffer);
     glDeleteTextures(1, &framebuffer->color_buffer);
     glDeleteRenderbuffers(1, &framebuffer->depth_buffer);
     glDeleteFramebuffers(1, &framebuffer->buffer);
@@ -307,16 +339,16 @@ void bvr_create_predefs(struct bvr_predefs* predefs){
             "	vec2 uvs;\n"
             "} vertex;\n"
             "void main() {\n"
-            "	gl_Position = bvr_transform * vec4(in_position, 1.0);\n"
+            "	gl_Position = bvr_projection * bvr_view * bvr_transform * vec4(in_position, 1.0);\n"
             "	vertex.uvs = in_uvs;\n"
             "}";
         
-        fragment_shader = "#version 400\n"
+        fragment_shader = BVR_SHADER_VERSION
             "in V_DATA {\n"
             "vec2 uvs;\n"
             "} vertex;\n"
             "void main() {\n"
-            	"gl_FragColor = vec4(0.0, 1.0, 1.0, 1.0);\n"
+            	"gl_FragColor = vec4(1.0, 1.0, 1.0, 1.0);\n"
             "}";
 
         shader_array[0] = vertex_shader;
@@ -333,16 +365,16 @@ void bvr_create_predefs(struct bvr_predefs* predefs){
         vertex_shader = BVR_SHADER_VERSION
             "layout(location=0) in vec2 in_position;\n"
             "layout(location=1) in vec2 in_uvs;\n"
-            "uniform mat4 bvr_transform;\n"
+            "uniform mat4 bvr_projection;\n"
             "out V_DATA {\n"
             "	vec2 uvs;\n"
             "} vertex;\n"
             "void main() {\n"
-            "	gl_Position = bvr_transform * vec4(in_position, 0.0, 1.0);\n"
+            "	gl_Position = bvr_projection * vec4(in_position, 0.0, 1.0);\n"
             "	vertex.uvs = in_uvs;\n"
             "}";
         
-        fragment_shader = "#version 400\n"
+        fragment_shader = BVR_SHADER_VERSION
             "in V_DATA {\n"
             "vec2 uvs;\n"
             "} vertex;\n"
@@ -362,13 +394,13 @@ void bvr_create_predefs(struct bvr_predefs* predefs){
         predefs->is_available &= bvr_shader_register_uniform(
             &predefs->c_shaders.c_framebuffer_shader, 
             BVR_MAT4, 1, BVR_UNIFORM_PROJECTION, "bvr_projection"
-        ) == NULL;
+        ) != NULL;
     }
 
     /* composite shader */
     {
-        vertex_shader = "#version 400\n"
-            "layout(location=0) in vec2 in_position;\n"
+        vertex_shader = BVR_SHADER_VERSION
+            "layout(location=0) in vec3 in_position;\n"
             "layout(location=1) in vec2 in_uvs;\n"
             "uniform mat4 bvr_transform;\n"
             "layout(std140) uniform bvr_camera {"
@@ -379,11 +411,11 @@ void bvr_create_predefs(struct bvr_predefs* predefs){
             "	vec2 uvs;\n"
             "} vertex;\n"
             "void main() {\n"
-            "	gl_Position = bvr_projection * bvr_view * bvr_transform * vec4(in_position, 0.0, 1.0);\n"
+            "	gl_Position = bvr_projection * bvr_view * bvr_transform * vec4(in_position, 1.0);\n"
             "	vertex.uvs = in_uvs;\n"
             "}";
         
-        fragment_shader = "#version 400\n"
+        fragment_shader = BVR_SHADER_VERSION
             "in V_DATA {\n"
             "vec2 uvs;\n"
             "} vertex;\n"

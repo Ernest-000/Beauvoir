@@ -3,7 +3,7 @@
 #ifndef BVR_NO_NUKLEAR
 
 #include <bvr/common.h>
-#include <bvr/scene.h>
+#include <bvr/book.h>
 #include <bvr/actors.h>
 
 #define NK_INCLUDE_FIXED_TYPES
@@ -14,6 +14,10 @@
 #define NK_INCLUDE_FONT_BAKING
 #define NK_INCLUDE_DEFAULT_FONT
 #include <nuklear.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef struct bvr_font_s {
     struct nk_font* font;
@@ -42,6 +46,11 @@ typedef struct bvr_canvas_s {
 
         bvr_shader_uniform_t* projection;
         bvr_shader_uniform_t* texture;
+        bvr_shader_uniform_t* texture_array;
+        bvr_shader_uniform_t* texture_layer;
+
+        // texture layer offset
+        float texture_offset;
 
         // offsets
         uint32 vs, vp, vt, vc;
@@ -90,4 +99,8 @@ BVR_H_FUNC int bvr_create_font(bvr_font_t* font, const char* path, const uint16 
 int bvr_register_font(bvr_canvas_t* canvas, bvr_font_t* font);
 void bvr_destroy_font(bvr_font_t* font);
 
+#endif
+
+#ifdef __cplusplus
+}
 #endif

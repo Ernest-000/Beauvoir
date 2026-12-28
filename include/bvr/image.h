@@ -1,12 +1,20 @@
 #pragma once
 
-#include <bvr/buffer.h>
+#include <bvr/config.h>
 #include <bvr/common.h>
-#include <bvr/assets.h>
 #include <bvr/math.h>
+#include <bvr/assets.h>
+
+#include <bvr/collections/buffer.h>
+#include <bvr/collections/string.h>
 
 #include <stdint.h>
 #include <stdio.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 
 // color modes
 #define BVR_RED     0x0
@@ -33,38 +41,38 @@
 #define BVR_RGBA16  0x805B
 
 // texture units
-#define BVR_TEXTURE_UNIT0   0x84C0
-#define BVR_TEXTURE_UNIT1   0x84C1
-#define BVR_TEXTURE_UNIT2   0x84C2
-#define BVR_TEXTURE_UNIT3   0x84C3
-#define BVR_TEXTURE_UNIT4   0x84C4
-#define BVR_TEXTURE_UNIT5   0x84C5
-#define BVR_TEXTURE_UNIT6   0x84C6
-#define BVR_TEXTURE_UNIT7   0x84C7
-#define BVR_TEXTURE_UNIT8   0x84C8
-#define BVR_TEXTURE_UNIT9   0x84C9
-#define BVR_TEXTURE_UNIT10  0x84CA
-#define BVR_TEXTURE_UNIT11  0x84CB
-#define BVR_TEXTURE_UNIT12  0x84CC
-#define BVR_TEXTURE_UNIT13  0x84CD
-#define BVR_TEXTURE_UNIT14  0x84CE
-#define BVR_TEXTURE_UNIT15  0x84CF
-#define BVR_TEXTURE_UNIT16  0x84D0
-#define BVR_TEXTURE_UNIT17  0x84D1
-#define BVR_TEXTURE_UNIT18  0x84D2
-#define BVR_TEXTURE_UNIT19  0x84D3
-#define BVR_TEXTURE_UNIT20  0x84D4
-#define BVR_TEXTURE_UNIT21  0x84D5
-#define BVR_TEXTURE_UNIT22  0x84D6
-#define BVR_TEXTURE_UNIT23  0x84D7
-#define BVR_TEXTURE_UNIT24  0x84D8
-#define BVR_TEXTURE_UNIT25  0x84D9
-#define BVR_TEXTURE_UNIT26  0x84DA
-#define BVR_TEXTURE_UNIT27  0x84DB
-#define BVR_TEXTURE_UNIT28  0x84DC
-#define BVR_TEXTURE_UNIT29  0x84DD
-#define BVR_TEXTURE_UNIT30  0x84DE
-#define BVR_TEXTURE_UNIT31  0x84DF
+#define BVR_TEXTURE_UNIT0  0    
+#define BVR_TEXTURE_UNIT1  1    
+#define BVR_TEXTURE_UNIT2  2    
+#define BVR_TEXTURE_UNIT3  3    
+#define BVR_TEXTURE_UNIT4  4    
+#define BVR_TEXTURE_UNIT5  5    
+#define BVR_TEXTURE_UNIT6  6    
+#define BVR_TEXTURE_UNIT7  7    
+#define BVR_TEXTURE_UNIT8  8    
+#define BVR_TEXTURE_UNIT9  9    
+#define BVR_TEXTURE_UNIT10 10   
+#define BVR_TEXTURE_UNIT11 11   
+#define BVR_TEXTURE_UNIT12 12   
+#define BVR_TEXTURE_UNIT13 13   
+#define BVR_TEXTURE_UNIT14 14   
+#define BVR_TEXTURE_UNIT15 15   
+#define BVR_TEXTURE_UNIT16 16   
+#define BVR_TEXTURE_UNIT17 17   
+#define BVR_TEXTURE_UNIT18 18   
+#define BVR_TEXTURE_UNIT19 19   
+#define BVR_TEXTURE_UNIT20 20   
+#define BVR_TEXTURE_UNIT21 21   
+#define BVR_TEXTURE_UNIT22 22   
+#define BVR_TEXTURE_UNIT23 23   
+#define BVR_TEXTURE_UNIT24 24   
+#define BVR_TEXTURE_UNIT25 25   
+#define BVR_TEXTURE_UNIT26 26   
+#define BVR_TEXTURE_UNIT27 27   
+#define BVR_TEXTURE_UNIT28 28   
+#define BVR_TEXTURE_UNIT29 29   
+#define BVR_TEXTURE_UNIT30 30   
+#define BVR_TEXTURE_UNIT31 31   
 
 // texture filters
 #define BVR_TEXTURE_FILTER_NEAREST 0x2600
@@ -77,6 +85,22 @@
 // layers tags
 #define BVR_LAYER_CLIPPED   0x01
 #define BVR_LAYER_Y_SORTED  0x02
+
+#if !defined(BVR_CREATE_ATLAS_TILE_SIZE)
+    #define BVR_CREATE_ATLAS_TILE_SIZE(desc, width, height) \
+        desc.tile_width = (width); \
+        desc.tile_height = (height);\
+        desc.tile_per_row = 0; \
+        desc.tile_per_column = 0;
+#endif
+
+#if !defined(BVR_CREATE_ATLAS_TILE_COUNT)
+    #define BVR_CREATE_ATLAS_TILE_COUNT(desc, tile_per_row, tile_per_column) \
+        desc.tile_width = 0; \
+        desc.tile_height = 0;\
+        desc.tile_per_row = tile_per_row; \
+        desc.tile_per_column = tile_per_column;
+#endif
 
 typedef enum bvr_layer_blend_mode_e {
     BVR_LAYER_BLEND_PASSTHROUGH,
@@ -131,7 +155,7 @@ struct bvr_layer_info_s {
     uint8 blend_mode;
     uint8 opacity;
     uint8 reserved;
-} __attribute__((packed));
+} __struct_align4;
 
 /*
     Contains informations and data of an image
@@ -144,26 +168,27 @@ typedef struct bvr_image_s {
     uint8* pixels;
 
     struct bvr_buffer_s layers;
-    struct bvr_asset_reference_s asset;
+    bvr_fhandle_t fhandle;
 } bvr_image_t;
 
 /**
  * Contains atlas informations
  */
 struct bvr_atlas_s {
-    /**
-     * Currently rendered tile's id
-     */
-    uint32 target_id;
+    int tile_per_row;
+    int tile_per_column;
+    
+    int width, height;
 
-    uint16 width, height;
-    uint16 tile_per_row;
-    uint16 tile_per_column;
+    /**
+     * target rendered texture id placeholder
+     */
+    uint32 brush;
 
     uint16 padding[4];
 };
 
-typedef struct bvr_atlas_desc_s {
+typedef struct bvr_atlas_attributes_s {
     uint32 tile_width;
     uint32 tile_height;
 
@@ -197,22 +222,20 @@ typedef struct bvr_texture_s {
 
 typedef struct bvr_composite_s {
     bvr_image_t* image;
-    uint32 framebuffer, tex;
+    uint32 tex;
+    uint32 framebuffer;
+    uint32 unit;
 } bvr_composite_t;
 
 int bvr_create_imagef(bvr_image_t* image, FILE* file);
 BVR_H_FUNC int bvr_create_image(bvr_image_t* image, const char* path){
     BVR_FILE_EXISTS(path);
-    
-    bvr_uuid_t* id = bvr_register_asset(path, BVR_OPEN_READ);
-    if(id){
-        image->asset.origin = BVR_ASSET_ORIGIN_PATH;
-        bvr_copy_uuid(*id, image->asset.pointer.asset_id);
-    }
 
     FILE* file = fopen(path, "rb");
     int success = bvr_create_imagef(image, file);
     fclose(file);
+
+    BVR_FILE_HANDLE(image, path);
     return success;
 }
 
@@ -232,11 +255,12 @@ void bvr_flip_image_vertically(bvr_image_t* image);
 */
 int bvr_image_copy_channel(bvr_image_t* image, int channel, uint8* buffer);
 
+// DEPRECIATE
 /*
     Create a raw OpenGL texture from another texture.
     This function returns the new texture's id.
 */
-int bvr_create_view_texture(const bvr_composite_t* compose, bvr_texture_t* origin, bvr_texture_t* dest, const uint32 layer);
+//int bvr_create_view_texture(const bvr_composite_t* compose, bvr_texture_t* origin, bvr_texture_t* dest, const uint32 layer);
 
 void bvr_destroy_image(bvr_image_t* image);
 
@@ -265,15 +289,11 @@ int bvr_create_texturef(bvr_texture_t* texture, FILE* file, int filter, int wrap
 BVR_H_FUNC int bvr_create_texture(bvr_texture_t* texture, const char* path, int filter, int wrap){
     BVR_FILE_EXISTS(path);
 
-    bvr_uuid_t* id = bvr_register_asset(path, BVR_OPEN_READ);
-    if(id){
-        texture->image.asset.origin = BVR_ASSET_ORIGIN_PATH;
-        bvr_copy_uuid(*id, texture->image.asset.pointer.asset_id);
-    }
-
     FILE* file = fopen(path, "rb");
     int success = bvr_create_texturef(texture, file, filter, wrap);
     fclose(file);
+
+    BVR_FILE_HANDLE(&texture->image, path);
     return success;
 }
 
@@ -293,37 +313,15 @@ int bvr_create_texture_atlasf(bvr_texture_t* texture, FILE* file, bvr_atlas_desc
 
 BVR_H_FUNC int bvr_create_texture_atlas(bvr_texture_t* texture, const char* path, bvr_atlas_desc_t* desc, int filter, int wrap){
     BVR_FILE_EXISTS(path);
-    
-    bvr_uuid_t* id = bvr_register_asset(path, BVR_OPEN_READ);
-    if(id){
-        texture->image.asset.origin = BVR_ASSET_ORIGIN_PATH;
-        bvr_copy_uuid(*id, texture->image.asset.pointer.asset_id);
-    }
 
     FILE* file = fopen(path, "rb");
     int success = bvr_create_texture_atlasf(texture, file, desc, filter, wrap);
     fclose(file);
+
+    BVR_FILE_HANDLE(&texture->image, path);
     return success;
 }
 
-/* LAYERED TEXTURE 
- *int bvr_create_texture_3d(bvr_texture_t* texture, FILE* file, int filter, int wrap);
- *
- *BVR_H_FUNC int bvr_create_layered_texture(bvr_texture_t* texture, const char* path, int filter, int wrap){
- *    BVR_FILE_EXISTS(path);
- *    
- *    bvr_uuid_t* id = bvr_register_asset(path, BVR_OPEN_READ);
- *    if(id){
- *        texture->image.asset.origin = BVR_ASSET_ORIGIN_PATH;
- *        bvr_copy_uuid(*id, texture->image.asset.pointer.asset_id);
- *    }
- *
- *    FILE* file = fopen(path, "rb");
- *    int success = bvr_create_layered_texturef(texture, file, filter, wrap);
- *    fclose(file);
- *    return success;
- *}
- */
 
 /*
     Create a new composite. A composite is a buffer that will store an image's result before rendering it to the screen.
@@ -343,3 +341,7 @@ void bvr_composite_prepare(bvr_composite_t* composite);
 void bvr_composite_disable(bvr_composite_t* composite);
 
 void bvr_destroy_composite(bvr_composite_t* composite);
+
+#ifdef __cplusplus
+}
+#endif

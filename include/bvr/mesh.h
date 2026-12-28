@@ -3,15 +3,24 @@
 #include <stdint.h>
 
 #include <bvr/common.h>
-#include <bvr/buffer.h>
+#include <bvr/assets.h>
+
+#include <bvr/collections/string.h>
+#include <bvr/collections/buffer.h>
+#include <bvr/collections/pool.h>
 
 #include <bvr/math.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define BVR_VERTEX_GROUP_FLAG_INVISIBLE 0x01
 
 typedef enum bvr_drawmode_e {
     BVR_DRAWMODE_LINES = 0x0001,
     BVR_DRAWMODE_LINE_STRIPE = 0x0003,
+    BVR_DRAWMODE_LINE_STRIPE_ADJ = 0x000B,
     BVR_DRAWMODE_TRIANGLES = 0x0004,
     BVR_DRAWMODE_TRIANGLES_STRIP = 0x0005,
     BVR_DRAWMODE_QUADS = 0x0007
@@ -19,9 +28,9 @@ typedef enum bvr_drawmode_e {
 
 typedef struct bvr_mesh_buffer_s {
     char* data;
-    uint64 count;
+    uint32 count;
     uint32 type;
-} bvr_mesh_buffer_t;
+} __struct_align16 bvr_mesh_buffer_t;
 
 typedef enum bvr_mesh_array_attrib_e {
     /*
@@ -74,7 +83,7 @@ typedef struct bvr_vertex_group_s {
     uint8 flags;
 
     mat4x4 matrix;
-} __attribute__ ((packed)) bvr_vertex_group_t; 
+} __struct_align16 bvr_vertex_group_t; 
 
 typedef struct bvr_mesh_s {
     uint32 array_buffer;
@@ -92,6 +101,7 @@ typedef struct bvr_mesh_s {
     uint16 stride;
 
     uint8 attrib_count;
+    bvr_fhandle_t fhandle;
 } bvr_mesh_t;
 
 /*
@@ -109,9 +119,12 @@ int bvr_create_meshf(bvr_mesh_t* mesh, FILE* file, bvr_mesh_array_attrib_t attri
 */
 BVR_H_FUNC int bvr_create_mesh(bvr_mesh_t* mesh, const char* path, bvr_mesh_array_attrib_t attrib){
     BVR_FILE_EXISTS(path);
+    
     FILE* file = fopen(path, "rb");
     int status = bvr_create_meshf(mesh, file, attrib);
     fclose(file);
+
+    BVR_FILE_HANDLE(mesh, path);
     return status;
 }
 
@@ -120,6 +133,8 @@ void bvr_triangulate(bvr_mesh_buffer_t* src, bvr_mesh_buffer_t* dest, const uint
 void bvr_destroy_mesh(bvr_mesh_t* mesh);
 
 #ifndef BVR_NO_GEOMETRY
+
+#include <malloc.h>
 
 BVR_H_FUNC void bvr_create_2d_square_mesh(bvr_mesh_t* mesh, float width, float height){
     float vertices[16] = {
@@ -144,7 +159,6 @@ BVR_H_FUNC void bvr_create_2d_square_mesh(bvr_mesh_t* mesh, float width, float h
     bvr_create_meshv(mesh, &vertices_buffer, &element_buffer, BVR_MESH_ATTRIB_V2UV2);
 }
 
-
 BVR_H_FUNC void bvr_create_3d_square_mesh(bvr_mesh_t* mesh, float width, float height){
     float vertices[20] = {
         -width, 0,  height, 0, 1,
@@ -168,4 +182,42 @@ BVR_H_FUNC void bvr_create_3d_square_mesh(bvr_mesh_t* mesh, float width, float h
     bvr_create_meshv(mesh, &vertices_buffer, &element_buffer, BVR_MESH_ATTRIB_V3UV2);
 }
 
+BVR_H_FUNC void bvr_create_3d_line(bvr_mesh_t* mesh, uint32 seg_count, vec3 dir, float length){
+    BVR_ASSERT(mesh);
+    BVR_ASSERT(seg_count >= 2);
+    
+    uint32 vertex_count = (seg_count) * 3;
+    float step = length / (seg_count - 1);
+    
+    vec3_norm(dir, dir);
+
+    float* vertices = (float*)malloc(vertex_count * sizeof(float));
+    BVR_ASSERT(vertices);
+
+    for (size_t i = 0; i < seg_count; i += 3)
+    {
+        vertices[i + 0] = dir[0] * step * i;
+        vertices[i + 1] = dir[1] * step * i;
+        vertices[i + 2] = dir[2] * step * i;
+    }
+    
+    bvr_mesh_buffer_t vertices_buffer;
+    vertices_buffer.data = (char*)vertices;
+    vertices_buffer.type = BVR_FLOAT;
+    vertices_buffer.count = vertex_count;
+
+    bvr_mesh_buffer_t indices_buffer;
+    indices_buffer.data = (char*)NULL;
+    indices_buffer.type = BVR_NULL;
+    indices_buffer.count = vertex_count;
+
+    bvr_create_meshv(mesh, &vertices_buffer, &indices_buffer, BVR_MESH_ATTRIB_V3);
+
+    free(vertices);
+}
+
+#endif
+
+#ifdef __cplusplus
+}
 #endif

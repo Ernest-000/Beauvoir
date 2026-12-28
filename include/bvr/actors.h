@@ -1,168 +1,148 @@
 #pragma once
 
 #include <bvr/config.h>
-
 #include <bvr/math.h>
-#include <bvr/image.h>
-#include <bvr/shader.h>
+
 #include <bvr/mesh.h>
-#include <bvr/animation.h>
+#include <bvr/shader.h>
+#include <bvr/image.h>
 #include <bvr/physics.h>
+#include <bvr/assets.h>
 
-/*
-    Does not destroy the actor when freeing the page
-*/
-#define BVR_ACTOR_NOT_FREE 0x00001
+#include <bvr/collections/string.h>
 
-/*
-    This actor can only block object; this means that this actor shall not 
-    move.
-*/
-#define BVR_DYNACTOR_PASSIVE 0x00010
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-/*
-    This actor can move and generate collisions.
-*/
-#define BVR_DYNACTOR_AGGRESSIVE 0x00020
+#ifndef BVR_MAX_ACTOR_CLASSES
+    #define BVR_MAX_ACTOR_CLASSES 128
+#endif
 
-/*
-    Create collider's box shape from an object's bounds
-*/
-#define BVR_DYNACTOR_CREATE_COLLIDER_FROM_BOUNDS 0x00040
+#define BVR_ACTOR_FIELD_DECLARE(parent, ctype, cname) ctype cname;
+#define BVR_ACTOR_FIELD_REGISTRY(parent, ctype, cname) {    \
+    .name = #cname,                                         \
+    .offset = offsetof(parent, cname),                      \
+    .size = sizeof(ctype),                                  \
+    .type = BVR_TYPEOF_ID(ctype)                            \
+},
 
-/*
-    Create a new triangulated mesh from an object's mesh. 
-    This new mesh with be used to 
-*/
-#define BVR_DYNACTOR_TRIANGULATE_COLLIDER_FROM_VERTICES 0x00080
+#define BVR_ACTOR_FIELD_IGNORE(parent, ctype, cname) 
 
-/*
-    Define if this actor should link its y position to its sorting method
-*/
-#define BVR_DYNACTOR_Y_SORTED   0x00100
+#define BVR_ACTOR_METHOD_IMPLEMENT(parent, fname, fclbk) .fname = fclbk,
+#define BVR_ACTOR_METHOD_IGNORE(parent, fname, fclbk)
 
-/*
-    When the bitmap actor is created, it will create a new collider
-*/
-#define BVR_BITMAP_CREATE_COLLIDER 0x01000
+// default actor class field
+#define BVR_ACTOR_INHERENT_FIELDS(parent)                       \
+    BVR_ACTOR_FIELD_REGISTRY(parent, bvr_transform_t, transform)\
+    BVR_ACTOR_FIELD_REGISTRY(bvr_transform_t, vec3, position)   \
+    BVR_ACTOR_FIELD_REGISTRY(bvr_transform_t, vec3, scale)      \
+    BVR_ACTOR_FIELD_REGISTRY(bvr_transform_t, vec4, rotation)   \
+    BVR_ACTOR_FIELD_REGISTRY(bvr_transform_t, mat4x4, world)    \
+    BVR_ACTOR_FIELD_REGISTRY(parent, bvr_string_t, name)        \
+    BVR_ACTOR_FIELD_REGISTRY(parent, uint16, flags)             \
+    BVR_ACTOR_FIELD_REGISTRY(parent, uint16, order_in_layer)    \
+    BVR_ACTOR_FIELD_REGISTRY(parent, uint16, active) 
 
-typedef enum bvr_actor_type_e {
-    BVR_NULL_ACTOR,
-    BVR_EMPTY_ACTOR,
-    BVR_LAYER_ACTOR,
-    BVR_TEXTURE_ACTOR,
-    BVR_STATIC_ACTOR,
-    BVR_DYNAMIC_ACTOR,
-    BVR_LANDSCAPE_ACTOR
-} bvr_actor_type_t;
+#define BVR_DEFINE_ACTOR(name, fields)                          \
+    __struct_packed(struct name {                               \
+        struct bvr_actor_s self;                                \
+        fields(name,                                            \
+            BVR_ACTOR_FIELD_DECLARE,                            \
+            BVR_ACTOR_METHOD_IGNORE)                            \
+    });                                                         \
+    typedef struct name name;                                   \
+    extern const struct bvr_actor_vtable_s _##name##able;              
 
-/*
-    Each actor based struct must start by 
-    an actor struct.
-*/
+#define BVR_IMPLEMENT_ACTOR(name, fields, serializable)         \
+    static const struct bvr_fields_s _##name##ablef[] = {       \
+        BVR_ACTOR_INHERENT_FIELDS(struct bvr_actor_s)           \
+        fields(name,                                            \
+            BVR_ACTOR_FIELD_REGISTRY,                           \
+            BVR_ACTOR_METHOD_IGNORE                             \
+        )                                                       \
+    };                                                          \
+    const struct bvr_actor_vtable_s _##name##able = {           \
+        fields(name,                                            \
+            BVR_ACTOR_FIELD_IGNORE,                             \
+            BVR_ACTOR_METHOD_IMPLEMENT)                         \
+        .ftable = _##name##ablef,                               \
+        .class_size = sizeof(name),                             \
+        .field_count = sizeof(_##name##ablef) /                 \
+            sizeof(struct bvr_fields_s)                         \
+    };                                                          \
+    BVR_H_FUNC void __constructor _cst_##name##able(void) {     \
+        if(serializable){                                       \
+            bvr_actor_serializable(#name, &_##name##able);      \
+        }                                                       \
+    }
+
+#define BVR_CREATE_ACTOR(actor, type)                   \
+    {                                                   \
+        (actor)->self.active = 1;                       \
+        (actor)->self.vtable =                          \
+            (struct bvr_actor_vtable_s*)&_##type##able; \
+    }   
+
+#define BVR_ACTOR_DRAW(actor, drawmode) do {(actor)->self.vtable->draw(&(actor)->self, drawmode); } while(0)
+#define BVR_ACTOR_UPDATE(actor) do {(actor)->self.vtable->update(&(actor)->self); } while(0)
+#define BVR_ACTOR_DESTROY(actor) do {(actor)->self.vtable->destroy(&(actor)->self); } while(0)
+
+// opaque type for vtable
+struct bvr_actor_s;
+
+/* struct bvr_fields_s {
+    const char* name;
+    uint32 offset;
+    uint32 size;
+}; */
+
+struct bvr_actor_vtable_s {
+    void (*update)(struct bvr_actor_s* self);
+    void (*draw)(struct bvr_actor_s* self, int drawmode);
+    void (*destroy)(struct bvr_actor_s* self);
+    void (*serialize)(struct bvr_actor_s* self, bvr_fhandle_t token);
+    void (*deserialize)(struct bvr_actor_s* self, bvr_fhandle_t token);
+
+    // depreciate
+    void (*user)(struct bvr_actor_s* self);
+
+    uint32 class_size;
+
+    // fields
+    struct bvr_fields_s* ftable;
+    uint16 field_count;
+};
 
 struct bvr_actor_s {
+    bvr_transform_t transform;
     bvr_string_t name;
-    bvr_actor_type_t type;
-    bvr_uuid_t id;
 
-    bool active;
+    struct bvr_actor_s* parent;
+    struct bvr_actor_s** childs;
+    uint16 child_slots;
+    uint16 children_count;
 
+    // gui equivalent
+    uint32 hash;
     uint16 flags;
+
     uint16 order_in_layer;
+    uint16 active;
 
-    struct bvr_transform_s transform;
-
-    void(*callback)(struct bvr_actor_s* self);
+    struct bvr_actor_vtable_s* vtable;
 };
 
-/**
- * Event called when an actor is used
- */
-typedef void(*bvr_actor_event_t)(struct bvr_actor_s* self);
+// generic functions
+void bvr_actor_serializable(const char* cname, struct bvr_actor_vtable_s* table);
 
-/**
- * Default empty actor without external component
- */
-typedef struct bvr_actor_s bvr_empty_actor_t;
+struct bvr_actor_vtable_s* bvr_actor_get_vtable(const char* cname);
+struct bvr_fields_s* bvr_actor_get_field(const char* cname, const char* fname);
 
-typedef struct bvr_layer_actor_s {
-    struct bvr_actor_s self;
+void bvr_actor_set_parent(struct bvr_actor_s* actor, struct bvr_actor_s* parent);
 
-    bvr_mesh_t mesh;
-    bvr_shader_t shader;
-    
-    bvr_texture_t texture;
-    bvr_composite_t composite;
-} bvr_layer_actor_t;
+#include "actorsdef.h"
 
-typedef struct bvr_static_actor_s {
-    struct bvr_actor_s self;
-
-    bvr_mesh_t mesh;
-    bvr_shader_t shader;
-} bvr_static_actor_t;
-
-typedef struct bvr_dynamic_actor_s {
-    struct bvr_actor_s self;
-
-    bvr_mesh_t mesh;
-    bvr_shader_t shader;
-    bvr_collider_t collider;
-} bvr_dynamic_actor_t;
-
-typedef struct bvr_texture_actor_s {
-    struct bvr_actor_s self;
-
-    bvr_mesh_t mesh;
-    bvr_shader_t shader;
-    bvr_collider_t collider;
-
-    bvr_texture_t texture;
-} bvr_texture_actor_t;
-
-typedef struct bvr_landscape_actor_s {
-    struct bvr_actor_s self;
-
-    bvr_mesh_t mesh;
-    bvr_shader_t shader;
-    
-    bvr_texture_t atlas;
-
-    struct {
-        vec2 count;
-        vec2 resolution;
-        
-        uint8 layers;
-    } dimension;
-} bvr_landscape_actor_t;
-
-typedef union bvr_generic_actor_u {
-    bvr_layer_actor_t layer_actor;
-    bvr_static_actor_t static_actor;
-    bvr_dynamic_actor_t dynamic_actor;
-    bvr_texture_actor_t texture_actor;
-    bvr_landscape_actor_t landscape_actor;
-} bvr_generic_actor_t;
-
-/*
-    landscape tile's informations
-*/
-struct bvr_tile_s {
-    uint8 altitude;
-    uint8 texture;
-    uint8 norm_x;
-    uint8 norm_y;
-};
-
-/*
-    Initialize a generic actor.
-*/
-void bvr_create_actor(struct bvr_actor_s* actor, const char* name, int flags, bvr_actor_event_t event);
-void bvr_destroy_actor(struct bvr_actor_s* actor);
-
-void bvr_draw_actor(struct bvr_actor_s* actor, int drawmode);
-
-BVR_H_FUNC int bvr_is_actor_null(struct bvr_actor_s* actor){
-    return actor == NULL || actor->type == BVR_NULL_ACTOR;
+#ifdef __cplusplus
 }
+#endif

@@ -7,7 +7,6 @@ layout(location=1) in vec2 in_uvs;
 layout(location=2) in vec3 in_norm;
 
 uniform mat4 bvr_transform;
-uniform mat4 bvr_local;
 
 layout(std140) uniform bvr_camera {
 	mat4 bvr_projection;
@@ -24,11 +23,11 @@ out V_DATA vertex;
 out V_LIGHT light;
 
 void main() {
-	gl_Position = bvr_projection * bvr_view * bvr_transform * bvr_local * vec4(in_position, 1.0);
+	gl_Position = bvr_projection * bvr_view * bvr_transform * vec4(in_position, 1.0);
 	
 	vertex.position = vec3(bvr_transform * vec4(in_position, 1.0));
 	vertex.uvs = in_uvs;
-    vertex.normals = mat3(transpose(inverse(bvr_transform * bvr_local))) * in_norm;
+    vertex.normals = mat3(transpose(inverse(bvr_transform))) * in_norm;
 
 	light.position = bvr_light_position;
 	light.direction = bvr_light_direction;

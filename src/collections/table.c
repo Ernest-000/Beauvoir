@@ -20,15 +20,6 @@
 static void bvri_table_grow(bvr_table_t* table);
 static void* bvri_table_set(bvr_table_t* table, const char* key, const uint32 hash, void* data, uint32 reserved);
 
-static void bvri_dgb_print_all(bvr_table_t* table){
-    printf("cap=%u count=%u elemsize=%u chunck_size=%u sizeof(chunk)=%zu entries=%p\n",
-       table->capacity, table->count, table->elemsize,
-       table->chunck_size, sizeof(struct bvr_table_chunk_s), (void*)table->entries);
-for(uint32 i = 0; i < table->capacity; i++)
-    printf("[%u] addr=%p key=%u\n", i, (void*)BVRI_TABLE_GET_CHUNK_AT(table, i),
-           BVRI_TABLE_GET_CHUNK_AT(table, i)->key);
-}
-
 int bvr_create_table(bvr_table_t* table, const uint32 elemsize, const uint32 capacity){
     BVR_ASSERT(table);
 
@@ -105,7 +96,7 @@ void* bvr_table_iterate(struct bvr_table_iterator_s* iterator){
     {
         struct bvr_table_chunk_s* chunk = BVRI_TABLE_GET_CHUNK_AT(iterator->table, iterator->index);
         iterator->index++;
-
+ 
         if(chunk->key != 0){
             iterator->current = chunk;
             return (char*)chunk + sizeof(struct bvr_table_chunk_s);
@@ -165,20 +156,20 @@ static void* bvri_table_set(bvr_table_t* table, const char* key, const uint32 _h
         hash = 1;
     }
     
-    printf("set key='%s' hash=%u cap=%u count=%u\n",
-       key ? key : "(rehash)", hash, table->capacity, table->count);
+    // printf("set key='%s' hash=%u cap=%u count=%u\n",
+    //    key ? key : "(rehash)", hash, table->capacity, table->count);
    
     uint32 index = (hash & (uint32)(table->capacity - 1));
-    uint32 probes = 0;
+    // uint32 probes = 0;
 
     // try to find an available chunk
     while (BVRI_TABLE_GET_CHUNK_AT(table, index)->key != 0)
     {
         // BVR_ASSERT(probes++ < table->capacity);
-        if(probes++ < table->capacity){
-            bvri_dgb_print_all(table);
-            BVR_BREAK();
-        }
+        // if(probes++ < table->capacity){
+        //     bvri_dgb_print_all(table);
+        //     BVR_BREAK();
+        // }
         
         if(BVRI_TABLE_GET_CHUNK_AT(table, index)->key == hash){
 

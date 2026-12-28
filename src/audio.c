@@ -301,7 +301,7 @@ struct bvri_vorbis_s {
     uint32 blocksize_0;
     uint32 blocksize_1;
 
-    uint8 codebook_count;
+    uint16 codebook_count;
     uint8 floor_count;
     uint8 residue_count;
     uint8 mapping_count;
@@ -360,7 +360,7 @@ struct bvri_vorbis_s {
             uint16 sort_order[256];
             uint8 neighbors[256][2];
             uint16 x_count;
-        } piecewire
+        } piecewire;
     } floors[BVRI_VORBIS_FLOOR_MAX];
 
     struct bvri_vorbis_residue_s {
@@ -399,7 +399,14 @@ struct bvri_vorbis_s {
         float* ftw;
         uint32* rev;
         float* buf;
-    };
+    } imdct[2]; // short and long blocks
+
+    bool ready; // setup header successfully decoded
+
+    // overlap-add state
+    float* previous; // last windowed frame of each channel
+    uint32 previous_size;
+    uint32 sample_capacity; // allocated samples in audio->wave
 };
 
 struct bvri_vorbis_bitread_s {
@@ -407,6 +414,7 @@ struct bvri_vorbis_bitread_s {
     uint64 size;
     uint64 byte_cursor;
     int bit_cursor;
+    bool eop; // tried to read past the end of the packet
 };
 
 /**
@@ -419,8 +427,9 @@ static uint64 bvri_oggreadpage(FILE* file, struct bvri_oggpage_s* page){
     uint64 readed_bytes = 0;
 
     // read sig
-    fread(sig, sizeof(uint8), 4, file);
-    BVR_ASSERT(BVR_STRNCMP(sig, "OggS", 4));
+    if(fread(sig, sizeof(uint8), 4, file) != 4 || !BVR_STRNCMP(sig, "OggS", 4)){
+        return BVR_FALSE; // end of file
+    }
 
     // version
     bvr_freadu8_le(file);
@@ -447,8 +456,8 @@ static uint64 bvri_oggreadpage(FILE* file, struct bvri_oggpage_s* page){
     page->continued = BVR_HAS_FLAG(page->header_type, BVRI_OGG_CP);
     page->eof = BVR_HAS_FLAG(page->header_type, BVRI_OGG_EOF);
     
-    readed_bytes = fread(page->data, page->data_size, sizeof(uint8), file);
-    return readed_bytes > 0;
+    readed_bytes = fread(page->data, sizeof(uint8), page->data_size, file);
+    return readed_bytes == page->data_size;
 }
 
 /**
@@ -486,7 +495,7 @@ static int bvri_oggnext(FILE* file, struct bvri_oggpage_s* page, struct bvr_buff
             packet->elemsize += lz;
 
             if(packet->size < packet->elemsize){
-                BVR_BUFFER_REALLOC((*packet), page->data_size);
+                BVR_BUFFER_REALLOC((*packet), packet->elemsize);
             }
 
             memcpy(packet->data + packet_offset, page->data + page->data_cursor, lz);
@@ -507,7 +516,9 @@ static int bvri_is_vorbis(FILE* file){
 
     uint8 sig[6];
     struct bvri_oggpage_s page;
-    bvri_oggreadpage(file, &page);
+    if(!bvri_oggreadpage(file, &page)){
+        return BVR_FALSE;
+    }
     
     // Check if this is the start of the ogg file
     if(page.page_number != 0 && !BVR_HAS_FLAG(page.header_type, BVRI_OGG_BOS)){
@@ -586,11 +597,10 @@ static uint32 bvri_vorbis_readbit(struct bvri_vorbis_bitread_s* reader, const in
     int i;
 
     for (i = 0; i < bit_count; i++) {
-        //if (reader->byte_cursor >= reader->size){
-        //    BVR_PRINTF("%i > %i", reader->byte_cursor, reader->size);
-        //    return result;
-        //}
-        //BVR_ASSERT(reader->byte_cursor < reader->size);
+        if (reader->byte_cursor >= reader->size){
+            reader->eop = true;
+            return 0;
+        }
 
         result |= (uint32)((*reader->buffer >> reader->bit_cursor) & 1) << i;
 
@@ -705,6 +715,11 @@ static int bvri_vorbis_create_huff(struct bvri_vorbis_codebook_s* codebook){
         }
     }
 
+    // a codebook with a single entry of length 1 accepts both bit values
+    if(codebook->huff.tree_size == 1 && codebook->huff.tree[0][0] < 0){
+        codebook->huff.tree[0][1] = codebook->huff.tree[0][0];
+    }
+
     return BVR_TRUE;
 }
 
@@ -723,13 +738,15 @@ static int bvri_vorbis_codebook_decode(struct bvri_vorbis_bitread_s* r, struct b
     for (;;) {
         int next = cb->huff.tree[node][bvri_vorbis_readbit(r, 1)];
         
+        // end of packet or unassigned code
+        if (r->eop || next == 0){
+            r->eop = true;
+            return -1;
+        }
+
         if (next < 0){
             return -next - 1;
         } 
-        
-        if (next == 0){
-            return -next - 1;
-        }
 
         node = next;
     }
@@ -909,7 +926,7 @@ static void bvri_vorbis_imdct(const struct bvri_vorbis_imdct_s *t, const float *
 /**
  * https://www.xiph.org/vorbis/doc/Vorbis_I_spec.pdf
  */
-static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* c_packet, const uint64 packet_size)
+static int bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* c_packet, const uint64 packet_size)
 {
     BVR_ASSERT(vorbis);
     BVR_ASSERT(c_packet);
@@ -920,11 +937,13 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
     stream.size = packet_size;
     stream.byte_cursor = 0;
     stream.bit_cursor = 0;
+    stream.eop = false;
 
     switch (bvr_mread8_le(&stream.buffer))
     {
     case 0x1:
         // align packet pointer
+        BVR_ASSERT(packet_size >= 30);
         stream.buffer = &c_packet[7];
 
         /* information packet */
@@ -934,10 +953,24 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
         vorbis->bitrate_max = bvr_mread32_le(&stream.buffer);
         vorbis->bitrate_nominal = bvr_mread32_le(&stream.buffer);
         vorbis->bitrate_min = bvr_mread32_le(&stream.buffer);
-        vorbis->blocksize_0 = pow(2, bvri_vorbis_readbit(&stream, 4));
-        vorbis->blocksize_1 = pow(2, bvri_vorbis_readbit(&stream, 4));
+        stream.size = packet_size - (stream.buffer - c_packet);
+        vorbis->blocksize_0 = 1u << bvri_vorbis_readbit(&stream, 4);
+        vorbis->blocksize_1 = 1u << bvri_vorbis_readbit(&stream, 4);
 
-        BVR_ASSERT(bvri_vorbis_readbit(&stream, 1));
+        if(!bvri_vorbis_readbit(&stream, 1) || !vorbis->sample_rate ||
+            !vorbis->channels || vorbis->channels > BVRI_VORBIS_CHANNEL_MAX ||
+            vorbis->blocksize_0 < 64 || vorbis->blocksize_1 > 8192 ||
+            vorbis->blocksize_0 > vorbis->blocksize_1 || vorbis->imdct[0].blocksize){
+            return BVR_FALSE;
+        }
+
+        if(!bvri_vorbis_imdct_init(&vorbis->imdct[0], vorbis->blocksize_0) ||
+            !bvri_vorbis_imdct_init(&vorbis->imdct[1], vorbis->blocksize_1)){
+            return BVR_FALSE;
+        }
+
+        vorbis->previous = calloc((size_t)vorbis->channels * vorbis->blocksize_1, sizeof(float));
+        BVR_ASSERT(vorbis->previous);
         break;
 
     case 0x3:
@@ -949,27 +982,36 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
 
         // align packet pointer
         stream.buffer = &c_packet[7];
+        stream.size = packet_size - 7;
+
+        if(!vorbis->previous || vorbis->ready){
+            return BVR_FALSE;
+        }
 
         // decode codebooks
         {    
             uint32 codebook_sig;
 
             vorbis->codebook_count = bvri_vorbis_readbit(&stream, 8) + 1;
-            BVR_ASSERT(vorbis->codebook_count < BVRI_VORBIS_CODEBOOK_MAX);
+            BVR_ASSERT(vorbis->codebook_count <= BVRI_VORBIS_CODEBOOK_MAX);
 
             for (size_t i = 0; i < vorbis->codebook_count; i++)
             {
                 // check for codebook signature
                 codebook_sig = bvri_vorbis_readbit(&stream, 24);
 
-                // not a valid codebook maybe next packet :D
+                // not a valid codebook
                 if(codebook_sig != 0x564342){
-                    break;
+                    return BVR_FALSE;
                 }
 
                 vorbis->codebooks[i].dimension = bvri_vorbis_readbit(&stream, 16);
                 vorbis->codebooks[i].entries = bvri_vorbis_readbit(&stream, 24);
                 vorbis->codebooks[i].ordered = bvri_vorbis_readbit(&stream, 1);
+
+                if(!vorbis->codebooks[i].dimension || !vorbis->codebooks[i].entries){
+                    return BVR_FALSE;
+                }
 
                 vorbis->codebooks[i].lenghts = malloc(vorbis->codebooks[i].entries * sizeof(uint32));
                 vorbis->codebooks[i].vqs = malloc(vorbis->codebooks[i].entries * vorbis->codebooks[i].dimension * sizeof(float));
@@ -987,6 +1029,11 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
                     {
                         bit_count = bvri_vorbis_ilog(vorbis->codebooks[i].entries - current_entry);
                         packed_lengths = bvri_vorbis_readbit(&stream, bit_count);
+
+                        if(stream.eop || current_length > 32 ||
+                            packed_lengths > vorbis->codebooks[i].entries - current_entry){
+                            return BVR_FALSE;
+                        }
 
                         for (size_t p = 0; p < packed_lengths; p++)
                         {
@@ -1108,7 +1155,9 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
                 }
 
                 // create the huffman tree
-                bvri_vorbis_create_huff(&vorbis->codebooks[i]);
+                if(stream.eop || !bvri_vorbis_create_huff(&vorbis->codebooks[i])){
+                    return BVR_FALSE;
+                }
 
                 // BVR_PRINTF("dimension %i entries %i order %i", vorbis->codebooks[i].dimension, vorbis->codebooks[i].entries, vorbis->codebooks[i].ordered);
             }
@@ -1119,14 +1168,16 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
             uint16 time_count = bvri_vorbis_readbit(&stream, 6) + 1;
             for (size_t i = 0; i < time_count; i++)
             {
-                BVR_ASSERT(bvri_vorbis_readbit(&stream, 16) == 0);
+                if(bvri_vorbis_readbit(&stream, 16) != 0){
+                    return BVR_FALSE;
+                }
             }
         }
 
         // decode floors
         {
             vorbis->floor_count = bvri_vorbis_readbit(&stream, 6) + 1;
-            BVR_ASSERT(vorbis->floor_count < BVRI_VORBIS_FLOOR_MAX);
+            BVR_ASSERT(vorbis->floor_count <= BVRI_VORBIS_FLOOR_MAX);
 
             for (size_t i = 0; i < vorbis->floor_count; i++)
             {
@@ -1159,7 +1210,7 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
                         max_partition = MAX(max_partition, vorbis->floors[i].piecewire.partitions[p]);
                     }
 
-                    for (size_t m = 0; m <= max_partition; m++)
+                    for (int m = 0; m <= max_partition; m++)
                     {
                         vorbis->floors[i].piecewire.class_dimensions[m] = bvri_vorbis_readbit(&stream, 3) + 1;
                         vorbis->floors[i].piecewire.class_subclasses[m] = bvri_vorbis_readbit(&stream, 2);
@@ -1167,11 +1218,18 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
 
                         if(vorbis->floors[i].piecewire.class_subclasses[m]){
                             vorbis->floors[i].piecewire.class_masterbooks[m] = bvri_vorbis_readbit(&stream, 8);
+                            if(vorbis->floors[i].piecewire.class_masterbooks[m] >= vorbis->codebook_count){
+                                return BVR_FALSE;
+                            }
                         }
 
-                        for (size_t j = 0; j < pow(2.0, vorbis->floors[i].piecewire.class_subclasses[m]); j++)
+                        for (int j = 0; j < (1 << vorbis->floors[i].piecewire.class_subclasses[m]); j++)
                         {
                             vorbis->floors[i].piecewire.class_books[m][j] = bvri_vorbis_readbit(&stream, 8) - 1;
+                            if(vorbis->floors[i].piecewire.class_books[m][j] != BVRI_VORBIS_UNUSED &&
+                                vorbis->floors[i].piecewire.class_books[m][j] >= vorbis->codebook_count){
+                                return BVR_FALSE;
+                            }
                         }
                     }
 
@@ -1236,30 +1294,38 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
                     }
 
                     // BVR_PRINTF("partition count %i, point count %i", vorbis->floors[i].piecewire.partition_count, vorbis->floors[i].piecewire.x_count);                
-                }
 
-                // define the sort order by using indices
-                for (size_t k = 0; k < vorbis->floors[i].piecewire.x_count; k++)
-                {
-                    int l = k;
-                    while (l > 0 && 
-                        vorbis->floors[i].piecewire.x_points[vorbis->floors[i].piecewire.sort_order[l - 1]] > 
-                        vorbis->floors[i].piecewire.x_points[k]){
+                    // define the sort order by using indices
+                    for (size_t k = 0; k < vorbis->floors[i].piecewire.x_count; k++)
+                    {
+                        int l = k;
+                        while (l > 0 && 
+                            vorbis->floors[i].piecewire.x_points[vorbis->floors[i].piecewire.sort_order[l - 1]] > 
+                            vorbis->floors[i].piecewire.x_points[k]){
 
-                        vorbis->floors[i].piecewire.sort_order[l] = vorbis->floors[i].piecewire.sort_order[l - 1];
-                        l--;
+                            vorbis->floors[i].piecewire.sort_order[l] = vorbis->floors[i].piecewire.sort_order[l - 1];
+                            l--;
+                        }
+
+                        vorbis->floors[i].piecewire.sort_order[l] = k;
                     }
 
-                    vorbis->floors[i].piecewire.sort_order[l] = k;
+                    // two points cannot share the same position
+                    for (size_t k = 1; k < vorbis->floors[i].piecewire.x_count; k++)
+                    {
+                        if(vorbis->floors[i].piecewire.x_points[vorbis->floors[i].piecewire.sort_order[k]] ==
+                            vorbis->floors[i].piecewire.x_points[vorbis->floors[i].piecewire.sort_order[k - 1]]){
+                            return BVR_FALSE;
+                        }
+                    }
                 }
-                
             }
         }
 
         // read residues
         {
             vorbis->residue_count = bvri_vorbis_readbit(&stream, 6) + 1;
-            BVR_ASSERT(vorbis->residue_count < BVRI_VORBIS_RESIDUE_MAX);
+            BVR_ASSERT(vorbis->residue_count <= BVRI_VORBIS_RESIDUE_MAX);
 
             for (size_t i = 0; i < vorbis->residue_count; i++)
             {
@@ -1271,6 +1337,9 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
                 vorbis->residues[i].partition_size = bvri_vorbis_readbit(&stream, 24) + 1;
                 vorbis->residues[i].classification = bvri_vorbis_readbit(&stream, 6) + 1;
                 vorbis->residues[i].class_book = bvri_vorbis_readbit(&stream, 8);
+                if(vorbis->residues[i].class_book >= vorbis->codebook_count){
+                    return BVR_FALSE;
+                }
 
                 for (size_t c = 0; c < vorbis->residues[i].classification; c++)
                 {
@@ -1291,6 +1360,10 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
                         vorbis->residues[i].books[c][b] = BVRI_VORBIS_UNUSED;
                         if(vorbis->residues[i].cascade[c] & (1 << b)){
                             vorbis->residues[i].books[c][b] = bvri_vorbis_readbit(&stream, 8);
+                            if(vorbis->residues[i].books[c][b] >= vorbis->codebook_count ||
+                                !vorbis->codebooks[vorbis->residues[i].books[c][b]].lookup_type){
+                                return BVR_FALSE;
+                            }
                         }
                     }
                 }                
@@ -1301,7 +1374,7 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
         {
             vorbis->mapping_count = bvri_vorbis_readbit(&stream, 6) + 1;
             BVR_ASSERT(vorbis->channels); // check for audio channels
-            BVR_ASSERT(vorbis->mapping_count < BVRI_VORBIS_MAPPING_MAX);
+            BVR_ASSERT(vorbis->mapping_count <= BVRI_VORBIS_MAPPING_MAX);
 
             for (size_t i = 0; i < vorbis->mapping_count; i++)
             {
@@ -1322,6 +1395,12 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
                     {
                         vorbis->mapping[i].magnitudes[j] = bvri_vorbis_readbit(&stream, bvri_vorbis_ilog(vorbis->channels - 1));    
                         vorbis->mapping[i].angles[j] = bvri_vorbis_readbit(&stream, bvri_vorbis_ilog(vorbis->channels - 1));    
+
+                        if(vorbis->mapping[i].magnitudes[j] == vorbis->mapping[i].angles[j] ||
+                            vorbis->mapping[i].magnitudes[j] >= vorbis->channels ||
+                            vorbis->mapping[i].angles[j] >= vorbis->channels){
+                            return BVR_FALSE;
+                        }
                     }
                 }
 
@@ -1331,7 +1410,7 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
                     {
                         if(j < BVRI_VORBIS_CHANNEL_MAX){
                             vorbis->mapping[i].muxs[j] = bvri_vorbis_readbit(&stream, 4);
-                            BVR_ASSERT(vorbis->mapping[i].muxs[j] > vorbis->mapping[i].mapping_submaps);
+                            BVR_ASSERT(vorbis->mapping[i].muxs[j] < vorbis->mapping[i].mapping_submaps);
                         }
                         else {
                             // skip to avoid channel overflow
@@ -1355,7 +1434,7 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
         // read modes
         {
             vorbis->mode_count = bvri_vorbis_readbit(&stream, 6) + 1;
-            BVR_ASSERT(vorbis->mode_count < BVRI_VORBIS_MODE_MAX);
+            BVR_ASSERT(vorbis->mode_count <= BVRI_VORBIS_MODE_MAX);
 
             for (size_t i = 0; i < vorbis->mode_count; i++)
             {
@@ -1370,14 +1449,19 @@ static void bvri_vorbis_decodeheader(struct bvri_vorbis_s *vorbis, const uint8* 
         }
         
         // framing flag
-        BVR_ASSERT(bvri_vorbis_readbit(&stream, 1));
-        
+        if(!bvri_vorbis_readbit(&stream, 1) || stream.eop){
+            return BVR_FALSE;
+        }
+
+        vorbis->ready = true;
         break;
 
     default:
         BVR_PRINT("invalid packet type!");
-        break;
+        return BVR_FALSE;
     }
+
+    return BVR_TRUE;
 }
 
 static int bvri_vorbis_decodeaudio(struct bvri_vorbis_s* vorbis, bvr_audio_t* audio, const uint8* c_packet, const uint64 packet_size){
@@ -1390,12 +1474,11 @@ static int bvri_vorbis_decodeaudio(struct bvri_vorbis_s* vorbis, bvr_audio_t* au
     stream.size = packet_size;
     stream.byte_cursor = 0;
     stream.bit_cursor = 0;
+    stream.eop = false;
 
     struct {
         uint8 mode;
         uint8 mapping;
-
-        uint8 nonzero;
     } packet;
 
     struct {
@@ -1418,10 +1501,14 @@ static int bvri_vorbis_decodeaudio(struct bvri_vorbis_s* vorbis, bvr_audio_t* au
     } window;
 
     // check for audio packet
-    BVR_ASSERT(bvri_vorbis_readbit(&stream, 1) == 0);
+    if(bvri_vorbis_readbit(&stream, 1) != 0){
+        return BVR_FALSE;
+    }
 
     packet.mode = bvri_vorbis_readbit(&stream, bvri_vorbis_ilog(vorbis->mode_count - 1));
-    BVR_ASSERT(packet.mode < vorbis->mode_count);
+    if(packet.mode >= vorbis->mode_count){
+        return BVR_FALSE;
+    }
 
     packet.mapping = vorbis->modes[packet.mode].mapping;
     BVR_ASSERT(packet.mapping < vorbis->mapping_count);
@@ -1432,8 +1519,13 @@ static int bvri_vorbis_decodeaudio(struct bvri_vorbis_s* vorbis, bvr_audio_t* au
         window.blocksize = vorbis->blocksize_1;
     }
 
-    window.prev_window_flag = bvri_vorbis_readbit(&stream, 1);
-    window.new_window_flag = bvri_vorbis_readbit(&stream, 1);
+    // only long blocks store the shape of their neighbors
+    window.prev_window_flag = 0;
+    window.new_window_flag = 0;
+    if(vorbis->modes[packet.mode].block_flag){
+        window.prev_window_flag = bvri_vorbis_readbit(&stream, 1);
+        window.new_window_flag = bvri_vorbis_readbit(&stream, 1);
+    }
     window.window_center = window.blocksize / 2;
 
     // left side is a hybrid window for laping with a short block 
@@ -1446,28 +1538,28 @@ static int bvri_vorbis_decodeaudio(struct bvri_vorbis_s* vorbis, bvr_audio_t* au
         // left half win have normal long shape
         window.left_win_start = 0;
         window.left_win_end = window.window_center;
-        window.left_win_n = vorbis->blocksize_0 / 2;
+        window.left_win_n = window.blocksize / 2;
     }
 
     // right side is a hybrid win for laping with a short block
     if(!window.new_window_flag && vorbis->modes[packet.mode].block_flag){
         window.right_win_start = window.blocksize * 3 / 4 - vorbis->blocksize_0 / 4;
         window.right_win_end = window.blocksize * 3 / 4  + vorbis->blocksize_0 / 4;
-        window.right_win_n = window.blocksize / 2;
+        window.right_win_n = vorbis->blocksize_0 / 2;
     }
     else {
         // right half win have normal long shape
         window.right_win_start = window.window_center;
         window.right_win_end = window.blocksize;
-        window.right_win_n = vorbis->blocksize_0 / 2;
+        window.right_win_n = window.blocksize / 2;
     }
 
     // set all to zero
     window.window = calloc(window.blocksize, sizeof(float));
-    // memset(window.window, 0, sizeof(float) * window.blocksize);
+    BVR_ASSERT(window.window);
 
     // create left side window
-    for (size_t i = window.left_win_end - 1; i < window.left_win_start; i++)
+    for (size_t i = window.left_win_start; i < window.left_win_end; i++)
     {
         float offset = i - window.left_win_start + 0.5f;
         window.window[i] = sinf(BVR_HALF_PI * powf(sinf(offset / window.left_win_n * BVR_HALF_PI), 2));
@@ -1480,19 +1572,26 @@ static int bvri_vorbis_decodeaudio(struct bvri_vorbis_s* vorbis, bvr_audio_t* au
     }
     
     // create right side window
-    for (size_t i = window.left_win_start - 1; i < window.right_win_end; i++)
+    for (size_t i = window.right_win_start; i < window.right_win_end; i++)
     {
         float offset = i - window.right_win_start + 0.5f;
         window.window[i] = sinf(BVR_HALF_PI * powf(sinf(offset / window.right_win_n * BVR_HALF_PI + BVR_HALF_PI), 2));
     }
 
     uint8 nzero[BVRI_VORBIS_CHANNEL_MAX];
+
+    // floor curves, then residue vectors, then one frame of samples
+    const uint32 half = window.window_center;
+    float* floors = calloc((size_t)vorbis->channels * half, sizeof(float));
+    float* residues = calloc((size_t)vorbis->channels * half, sizeof(float));
+    float* frame = malloc((size_t)vorbis->channels * window.blocksize * sizeof(float));
+    BVR_ASSERT(floors && residues && frame);
     
     // do floots
     for (size_t channel = 0; channel < vorbis->channels; channel++)
     {
         union bvri_vorbis_floor_s* floor;
-        float floor_out;
+        float* floor_out = floors + channel * half;
 
         uint16 submap = vorbis->mapping[packet.mapping].muxs[channel];
         floor = &vorbis->floors[vorbis->mapping[packet.mapping].floors[submap]];
@@ -1505,11 +1604,13 @@ static int bvri_vorbis_decodeaudio(struct bvri_vorbis_s* vorbis, bvr_audio_t* au
             // do piecewire packet decode
             static int range_const[4] = { 256, 128, 86, 64 };
 
-            uint8 Y[256];
             uint8 step2[256];
 
             // get the non zero value
             nzero[channel] = bvri_vorbis_readbit(&stream, 1);
+            if(!nzero[channel]){
+                continue; // unused channel, floor stays at zero
+            }
 
             int range = range_const[floor->piecewire.floor_multiplier - 1];
             int offset = 2;
@@ -1534,13 +1635,19 @@ static int bvri_vorbis_decodeaudio(struct bvri_vorbis_s* vorbis, bvr_audio_t* au
                     int book = floor->piecewire.class_books[pclass][cval & csub];
                     cval >>= cbits;
 
-                    if(book != 0xFF){
-                        vorbis->final_y[offset++] = bvri_vorbis_codebook_decode(&stream, &vorbis->codebooks[floor->piecewire.class_masterbooks[pclass]]);
+                    if(book != BVRI_VORBIS_UNUSED){
+                        vorbis->final_y[offset++] = bvri_vorbis_codebook_decode(&stream, &vorbis->codebooks[book]);
                     }
                     else {
                         vorbis->final_y[offset++] = 0;
                     }
                 }
+            }
+
+            // a truncated floor means the channel is unused
+            if(stream.eop){
+                nzero[channel] = 0;
+                continue;
             }
 
             step2[0] = 1;
@@ -1588,7 +1695,6 @@ static int bvri_vorbis_decodeaudio(struct bvri_vorbis_s* vorbis, bvr_audio_t* au
                 }
             }
 
-            float out;
             int hx = 0;
             int lx = 0;
             int ly = vorbis->final_y[floor->piecewire.sort_order[0]] * floor->piecewire.floor_multiplier;
@@ -1599,14 +1705,14 @@ static int bvri_vorbis_decodeaudio(struct bvri_vorbis_s* vorbis, bvr_audio_t* au
                 if(step2[index]){
                     hy = vorbis->final_y[index] * floor->piecewire.floor_multiplier;
                     hx = floor->piecewire.x_points[index];
-                    bvri_vrobis_render_line(lx, ly, hx, hy, &floor_out, window.window_center);
+                    bvri_vrobis_render_line(lx, ly, hx, hy, floor_out, half);
                     lx = hx;
                     ly = hy;
                 }
             }
 
             if(hx < window.window_center){
-                bvri_vrobis_render_line(hx, hy, window.window_center, hy, &floor_out, window.window_center);
+                bvri_vrobis_render_line(hx, hy, half, hy, floor_out, half);
             }
             
         }
@@ -1620,10 +1726,220 @@ static int bvri_vorbis_decodeaudio(struct bvri_vorbis_s* vorbis, bvr_audio_t* au
             nzero[vorbis->mapping[packet.mapping].angles[i]] = 1;
         }
     }
-    
 
+    // do residues
+    for (size_t submap = 0; submap < vorbis->mapping[packet.mapping].mapping_submaps; submap++)
+    {
+        struct bvri_vorbis_residue_s* residue = &vorbis->residues[vorbis->mapping[packet.mapping].residues[submap]];
+        struct bvri_vorbis_codebook_s* class_book = &vorbis->codebooks[residue->class_book];
+
+        float* vectors[BVRI_VORBIS_CHANNEL_MAX];
+        uint8 decode[BVRI_VORBIS_CHANNEL_MAX];
+        uint32 channels[BVRI_VORBIS_CHANNEL_MAX];
+        uint32 channel_count = 0;
+        uint8 any = 0;
+
+        for (size_t channel = 0; channel < vorbis->channels; channel++)
+        {
+            if(vorbis->mapping[packet.mapping].muxs[channel] == submap){
+                channels[channel_count] = channel;
+                vectors[channel_count] = residues + channel * half;
+                decode[channel_count] = nzero[channel];
+                any |= nzero[channel];
+                channel_count++;
+            }
+        }
+
+        if(!any){
+            continue;
+        }
+
+        // type 2 decodes all the channels as a single interleaved vector
+        float* interleaved = NULL;
+        uint32 vector_count = channel_count;
+        uint32 vector_size = half;
+
+        if(residue->residue_type == 2){
+            vector_size = half * channel_count;
+            interleaved = calloc(vector_size, sizeof(float));
+            BVR_ASSERT(interleaved);
+
+            vectors[0] = interleaved;
+            decode[0] = 1;
+            vector_count = 1;
+        }
+
+        uint32 begin = MIN(residue->begin, vector_size);
+        uint32 end = MIN(residue->end, vector_size);
+        uint32 partitions = end > begin ? (end - begin) / residue->partition_size : 0;
+        uint32 classwords = class_book->dimension;
+
+        uint8* classes = calloc((size_t)vector_count * (partitions + classwords), sizeof(uint8));
+        BVR_ASSERT(classes);
+
+        for (size_t pass = 0; pass < 8 && !stream.eop; pass++)
+        {
+            for (size_t p = 0; p < partitions && !stream.eop; )
+            {
+                if(pass == 0){
+                    for (size_t j = 0; j < vector_count; j++)
+                    {
+                        if(!decode[j]){
+                            continue;
+                        }
+
+                        int value = bvri_vorbis_codebook_decode(&stream, class_book);
+                        if(stream.eop){
+                            break;
+                        }
+
+                        for (int c = classwords - 1; c >= 0; c--)
+                        {
+                            classes[j * (partitions + classwords) + p + c] = value % residue->classification;
+                            value /= residue->classification;
+                        }
+                    }
+                }
+
+                for (size_t c = 0; c < classwords && p < partitions && !stream.eop; c++, p++)
+                {
+                    for (size_t j = 0; j < vector_count && !stream.eop; j++)
+                    {
+                        if(!decode[j]){
+                            continue;
+                        }
+
+                        uint8 book = residue->books[classes[j * (partitions + classwords) + p]][pass];
+                        if(book == BVRI_VORBIS_UNUSED){
+                            continue;
+                        }
+
+                        struct bvri_vorbis_codebook_s* cb = &vorbis->codebooks[book];
+                        float* target = vectors[j] + begin + p * residue->partition_size;
+                        uint32 step = residue->partition_size / cb->dimension;
+
+                        // type 0 scatters each vector, types 1 and 2 are contiguous
+                        for (size_t n = 0, k = 0; residue->residue_type == 0 ? n < step : k < residue->partition_size; n++)
+                        {
+                            int entry = bvri_vorbis_codebook_decode(&stream, cb);
+                            if(stream.eop){
+                                break;
+                            }
+
+                            for (size_t d = 0; d < cb->dimension; d++, k++)
+                            {
+                                size_t index = residue->residue_type == 0 ? n + d * step : k;
+                                if(index < residue->partition_size){
+                                    target[index] += cb->vqs[entry * cb->dimension + d];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if(interleaved){
+            for (size_t i = 0; i < vector_size; i++)
+            {
+                residues[channels[i % channel_count] * half + i / channel_count] = interleaved[i];
+            }
+        }
+
+        free(interleaved);
+        free(classes);
+    }
+
+    // inverse channel coupling, in reverse order
+    for (int i = vorbis->mapping[packet.mapping].mapping_steps - 1; i >= 0; i--)
+    {
+        float* magnitude = residues + vorbis->mapping[packet.mapping].magnitudes[i] * half;
+        float* angle = residues + vorbis->mapping[packet.mapping].angles[i] * half;
+
+        for (size_t j = 0; j < half; j++)
+        {
+            float m = magnitude[j], a = angle[j];
+
+            if(a > 0){
+                angle[j] = m > 0 ? m - a : m + a;
+            }
+            else {
+                angle[j] = m;
+                magnitude[j] = m > 0 ? m + a : m - a;
+            }
+        }
+    }
+
+    // apply floors, go back to time domain and apply the window
+    for (size_t channel = 0; channel < vorbis->channels; channel++)
+    {
+        float* spectrum = floors + channel * half;
+        float* samples = frame + channel * window.blocksize;
+
+        for (size_t i = 0; i < half; i++)
+        {
+            spectrum[i] *= residues[channel * half + i];
+        }
+
+        bvri_vorbis_imdct(&vorbis->imdct[vorbis->modes[packet.mode].block_flag], spectrum, samples);
+
+        for (size_t i = 0; i < window.blocksize; i++)
+        {
+            samples[i] *= window.window[i];
+        }
+    }
+
+    // overlap-add with the previous block (the first block produces nothing)
+    if(vorbis->previous_size){
+        uint32 count = vorbis->previous_size / 4 + window.blocksize / 4;
+        uint32 offset = audio->wave_length / sizeof(short);
+
+        if(offset + count * vorbis->channels > vorbis->sample_capacity){
+            vorbis->sample_capacity = (offset + count * vorbis->channels) * 2;
+            audio->wave = realloc(audio->wave, vorbis->sample_capacity * sizeof(short));
+            BVR_ASSERT(audio->wave);
+        }
+
+        for (size_t channel = 0; channel < vorbis->channels; channel++)
+        {
+            for (size_t i = 0; i < count; i++)
+            {
+                float value = 0.0f;
+                size_t left = vorbis->previous_size / 2 + i;
+                int right = (int)i - (int)vorbis->previous_size / 4 + (int)window.blocksize / 4;
+
+                if(left < vorbis->previous_size){
+                    value += vorbis->previous[channel * vorbis->blocksize_1 + left];
+                }
+                if(right >= 0){
+                    value += frame[channel * window.blocksize + right];
+                }
+
+                audio->wave[offset + i * vorbis->channels + channel] = 
+                    (short)clampi((int)lrintf(value * 32768.0f), BVR_INT16_MIN, BVR_INT16_MAX);
+            }
+        }
+
+        audio->wave_length += count * vorbis->channels * sizeof(short);
+    }
+
+    for (size_t channel = 0; channel < vorbis->channels; channel++)
+    {
+        memcpy(
+            vorbis->previous + channel * vorbis->blocksize_1, 
+            frame + channel * window.blocksize, 
+            window.blocksize * sizeof(float)
+        );
+    }
+    vorbis->previous_size = window.blocksize;
+
+    free(floors);
+    free(residues);
+    free(frame);
     free(window.window);
-    window.window = NULL;   
+    window.window = NULL;
+
+    return BVR_TRUE;
 }
 
 /**
@@ -1641,38 +1957,76 @@ static int bvri_load_vorbis(FILE* file, bvr_audio_t* audio){
 
     packet.data = NULL;
     packet.size = 0;
+    packet.elemsize = 0;
+
+    // the PCM is allocated while decoding
+    audio->wave = NULL;
+    audio->wave_length = 0;
+
+    int64 granule = -1; // last known position, in frames
+    uint8 first_page = 1;
 
     while (bvri_oggnext(file, &page, &packet))
     {
-        if(packet.data[0] & 1){
-            bvri_vorbis_decodeheader(&vorbis, packet.data, packet.elemsize);
+        if(!packet.elemsize){
+            continue;
         }
-        else {
+
+        if(packet.data[0] & 1){
+            if(!bvri_vorbis_decodeheader(&vorbis, packet.data, packet.elemsize)){
+                break;
+            }
+        }
+        else if(vorbis.ready){
             bvri_vorbis_decodeaudio(&vorbis, audio, packet.data, packet.elemsize);
+
+            // end of a page : its position tells how many frames should exist
+            if(page.lacing_cursor >= page.lacing_count && page.absolute_position >= 0){
+                granule = page.absolute_position;
+
+                // a first position lower than the decoded length means the beginning must be cut
+                if(first_page && !page.eof){
+                    uint64 bytes = (uint64)granule * vorbis.channels * sizeof(short);
+                    if(audio->wave && bytes < audio->wave_length){
+                        memmove(audio->wave, (char*)audio->wave + (audio->wave_length - bytes), bytes);
+                        audio->wave_length = bytes;
+                    }
+                }
+                first_page = 0;
+            }
         }
     }
 
+    // cut the padding at the end of the stream
+    if(granule >= 0 && (uint64)granule * vorbis.channels * sizeof(short) < audio->wave_length){
+        audio->wave_length = (uint64)granule * vorbis.channels * sizeof(short);
+    }
+
     // copy data
-    audio->wave = NULL;
-    audio->wave_length = 0;
     audio->channels = vorbis.channels;
     audio->sample_rate = vorbis.sample_rate;
+    audio->sample_depth = sizeof(short);
+    audio->format = BVR_AUDIO_FORMAT_INT16;
+    audio->duration = audio->wave_length / audio->sample_depth;
 
     // clear
     for (size_t i = 0; i < vorbis.codebook_count; i++)
     {
-        if(vorbis.codebooks[i].entries && vorbis.codebooks[i].dimension){
-            free(vorbis.codebooks[i].lenghts);
-            free(vorbis.codebooks[i].vqs);
+        free(vorbis.codebooks[i].lenghts);
+        free(vorbis.codebooks[i].vqs);
 
-            vorbis.codebooks[i].lenghts = NULL;
-            vorbis.codebooks[i].vqs = NULL;
+        vorbis.codebooks[i].lenghts = NULL;
+        vorbis.codebooks[i].vqs = NULL;
 
-            bvri_vorbis_destroy_huff(&vorbis.codebooks[i]);
-        }
+        bvri_vorbis_destroy_huff(&vorbis.codebooks[i]);
     }
+
+    bvri_vorbis_imdct_free(&vorbis.imdct[0]);
+    bvri_vorbis_imdct_free(&vorbis.imdct[1]);
+    free(vorbis.previous);
+    free(packet.data);
     
-    return BVR_TRUE;
+    return audio->wave && audio->wave_length;
 }
 
 #endif

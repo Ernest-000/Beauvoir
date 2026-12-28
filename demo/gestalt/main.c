@@ -38,7 +38,7 @@ static void new_image(const char* path){
     bvr_create_2d_square_mesh(&sprite->mesh, 100.0f, 100.0f); 
 
     // create a new texture
-    bvr_create_texture(&sprite->texture, path, BVR_TEXTURE_FILTER_LINEAR, BVR_TEXTURE_WRAP_REPEAT);
+    bvr_create_texture(&sprite->texture, path, BVR_TEXTURE_FILTER_LINEAR, BVR_TEXTURE_WRAP_CLAMP_TO_EDGE);
     bvr_create_composite(&sprite->composite, &sprite->texture.image);
 
     // create the shader, the shader contains a vertex shader and a fragment shader stages 
@@ -129,10 +129,11 @@ int main(void){
 
     // try to play an audio clip
     bvr_audio_t song;
-    bvr_create_audio(&song, "samples/demo.wav", "song");
+    bvr_create_audio(&song, "samples/demo.ogg", "song");
     
+
     // play the clip on a specific track
-    // bvr_audio_play(&song, 1);
+    bvr_audio_play(&song, 1);
 
     // running loop
     while (true)

@@ -71,18 +71,18 @@ void bvr_destroy_pool(bvr_pool_t* pool);
 
 union bvr_pool_block_u* bvr_pool_iterate(struct bvr_pool_iterator_s* iterator);
 
-BVR_H_FUNC void* bvr_pool_get_at(bvr_pool_t* pool, int i){
-    void** value = NULL;
-    int counter = 0;
+// BVR_H_FUNC void* bvr_pool_get_at(bvr_pool_t* pool, int i){
+//     void** value = NULL;
+//     int counter = 0;
 
-    BVR_POOL_FOR_EACH(*pool, value){
-        if(counter++ == i){
-            return *value;
-        }
-    }
+//     BVR_POOL_FOR_EACH(*pool, value){
+//         if(counter++ == i){
+//             return *value;
+//         }
+//     }
 
-    return NULL;
-}
+//     return NULL;
+// }
 
 #ifdef __cplusplus
 }

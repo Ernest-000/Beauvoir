@@ -1,6 +1,5 @@
 # THINGS TO DO
 > Here, add everything we want to implement for the core engine. Once done, we simply delete it (too bored to create a trello or smth like that)
-- add a signal system (similar to gtk's signals or c# events)
 - modernize the landscape system
 - merge the script system with the main branch
 
